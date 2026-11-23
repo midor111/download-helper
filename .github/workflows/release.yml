@@ -120,6 +120,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: out/*.zip
+          name: "v${{ env.VERSION }}"
           generate_release_notes: false
           draft: false
           prerelease: false
