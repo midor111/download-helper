@@ -1,0 +1,137 @@
+name: release
+
+# 打 tag（v*）时自动构建两个 exe 并发布到 GitHub Release。
+# 也可以手动触发：Actions 页面点 Run workflow。
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "已有的 tag（留空则用当前 ref）"
+        required: false
+
+permissions:
+  contents: write        # 创建 release 需要
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # 拿全历史，release notes 里好比对上一个 tag
+
+      - name: 安装 uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: 安装依赖
+        run: uv sync --extra gui --extra ocr --extra pack --dev
+
+      # 发布前必须绿。这条判断照抄 tests.yml：
+      # Qt 在 offscreen 下进程退出码可能是 0xC0000409，但 pytest 已经跑完，
+      # 所以解析输出，不看退出码。
+      - name: 单元测试（发布门禁）
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_LOGGING_RULES: "qt.qpa.fonts.warning=false"
+        shell: pwsh
+        run: |
+          $output = uv run --no-sync pytest tests -q 2>&1 | Out-String
+          Write-Output $output
+
+          if ($output -notmatch "\d+ passed") {
+            Write-Output "::error::测试失败，不构建发布包"
+            exit 1
+          }
+          if ($output -match "\d+ failed") {
+            Write-Output "::error::有失败用例，不构建发布包"
+            exit 1
+          }
+          Write-Output "::notice::测试通过，开始构建"
+
+      - name: 构建（PyInstaller，两个目标）
+        run: uv run pyinstaller dlhelper.spec --noconfirm --clean
+
+      # 产物完整性：两个 exe 都在、图标资源进包、命令行能跑出帮助。
+      # 打包失败但 exit code 为 0 的情况见过，所以直接验产物。
+      - name: 校验产物
+        shell: pwsh
+        run: |
+          $tray = "dist/DownloadHelper/DownloadHelper.exe"
+          $cli  = "dist/dl-helper/dl-helper.exe"
+
+          foreach ($p in @($tray, $cli)) {
+            if (-not (Test-Path $p)) {
+              Write-Output "::error::缺少产物 $p"
+              exit 1
+            }
+            $mb = [math]::Round((Get-Item $p).Length / 1MB, 1)
+            Write-Output "$p  $mb MB"
+          }
+
+          # 图标：缺了会退回代码绘制的兜底图，能跑但难看，这里直接拦
+          if (-not (Test-Path "dist/DownloadHelper/_internal/assets/icon.ico")) {
+            Write-Output "::error::图标资源没有打进包"
+            exit 1
+          }
+
+          # 命令行真的能启动（--help 退出码 0）
+          & $cli --help | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output "::error::dl-helper.exe 无法正常运行"
+            exit 1
+          }
+          Write-Output "::notice::产物校验通过"
+
+      - name: 压缩发布包
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}" -replace "^v", ""
+          if (-not $ver) { $ver = "dev" }
+          Write-Output "VERSION=$ver" >> $env:GITHUB_ENV
+
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Compress-Archive -Path "dist/DownloadHelper/*" -DestinationPath "out/DownloadHelper-$ver-win64.zip"
+          Compress-Archive -Path "dist/dl-helper/*" -DestinationPath "out/dl-helper-$ver-win64.zip"
+
+          Get-ChildItem out | ForEach-Object {
+            Write-Output ("{0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB))
+          }
+
+      - name: 上传构建产物（便于排查，不进 release）
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ github.ref_name }}
+          path: out/*.zip
+          retention-days: 14
+
+      # 只有 tag 触发才发 release；workflow_dispatch 跑一次就当预演，
+      # 产物留在 artifact 里，不会覆盖已有 release。
+      - name: 发布到 GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.zip
+          generate_release_notes: false
+          draft: false
+          prerelease: false
+          body: |
+            ## 下载哪个
+
+            | 文件 | 形态 | 用途 |
+            |---|---|---|
+            | `DownloadHelper-${{ env.VERSION }}-win64.zip` | 托盘常驻，无黑窗 | **日常使用**，解压后双击 exe |
+            | `dl-helper-${{ env.VERSION }}-win64.zip` | 命令行 | 脚本、批处理、CI |
+
+            两个都是 PyInstaller 目录模式（exe + `_internal/`），
+            必须整个文件夹一起解压，只拿 exe 跑不起来。
+
+            需要先装 [Ghost Downloader](https://github.com/XiaoYouChR/Ghost-Downloader-3)，
+            程序会自动探测 `ghd.exe`，也可用环境变量 `DLHELPER_GHD` 指定路径。
+
+            完整改动见 [CHANGELOG](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)。
