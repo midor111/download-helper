@@ -119,7 +119,13 @@ class TestTaskRunnerDoesNotBlock:
 
 
 class TestTrayUsesRunner:
-    """回归：托盘入口必须通过 TaskRunner 调度，而不是同步调用。"""
+    """回归：托盘入口必须把耗时工作交给后台，不能同步调用。
+
+    第二轮重构后结构变成两段：
+      parse_work    —— 后台：只解析分享（纯网络）
+      pick_and_download —— 主线程：弹勾选窗口（Qt 控件必须在这里）
+      download_work —— 后台：提交下载并轮询
+    """
 
     def test_tray_main_uses_background_runner(self):
         from pathlib import Path
@@ -128,33 +134,46 @@ class TestTrayUsesRunner:
         assert "TaskRunner" in source, "托盘入口必须使用后台执行器"
         assert "runner.submit(" in source, "耗时的分享处理必须提交到后台"
 
-    def test_expensive_call_is_wrapped_in_work(self):
-        """耗时调用必须出现在 work() 内部，且 work 被 submit 到后台。"""
+    def test_parse_stage_is_background(self):
         from pathlib import Path
 
         source = Path("tray_main.py").read_text(encoding="utf-8")
-
-        assert "def work() -> None:" in source, "缺少后台工作函数"
-        assert "runner.submit(" in source, "后台工作必须提交给执行器"
-
-        # _handle_share_interactive 必须定义在 work() 里，而不是直接在 on_share 里裸调
-        work_start = source.index("def work() -> None:")
-        submit_pos = source.index("runner.submit(", work_start)
-        submitted = source[work_start:submit_pos]
-        assert "_handle_share_interactive(" in submitted, (
-            "耗时的处理函数必须包在 work() 内，由 runner.submit 提交到后台"
+        assert "def parse_work()" in source
+        start = source.index("def parse_work()")
+        end = source.index("def pick_and_download", start)
+        body = source[start:end]
+        assert "parse_share_only" in body, "后台只做解析"
+        assert "FilePickerDialog" not in body and "_choose_files" not in body, (
+            "后台线程不能创建 Qt 控件"
         )
 
-    def test_signal_handler_does_not_call_handler_directly(self):
-        """on_share 自身不应直接调用 _handle_share_interactive（那样会阻塞 UI）。"""
+    def test_download_stage_is_background(self):
+        from pathlib import Path
+
+        source = Path("tray_main.py").read_text(encoding="utf-8")
+        assert "def download_work()" in source
+        start = source.index("def download_work()")
+        body = source[start:]
+        assert "download_tree" in body, "下载在后台执行"
+        assert "runner.submit(" in source[start - 200 : start + 2000]
+
+    def test_signal_handler_does_not_block(self):
+        """on_share 自身只做调度：不在其函数体直调网络/弹窗。
+
+        on_share 内部定义了 parse_work（后台），所以切片要止于 parse_work，
+        只看 on_share 自己的语句。
+        """
         from pathlib import Path
 
         source = Path("tray_main.py").read_text(encoding="utf-8")
         start = source.index("def on_share")
-        work_start = source.index("def work() -> None:", start)
-        # on_share 开头到 work 定义之间，只有日志和参数构造
-        preamble = source[start:work_start]
-        assert "_handle_share_interactive(" not in preamble
+        end = source.index("def parse_work", start)
+        body = source[start:end]
+        for forbidden in ("parse_share_only(", "download_tree(", "FilePickerDialog"):
+            assert forbidden not in body, f"on_share 里不应直接调用 {forbidden}"
+        # 后台调度由 test_parse_stage_is_background 与
+        # test_download_stage_is_background 分别覆盖，这里只保证自身不阻塞。
+
 
 class TestQuitCleanup:
     """回归：退出时只调 app.quit() 会让后台线程池残留，进程挂住不退。"""

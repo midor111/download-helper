@@ -328,18 +328,52 @@ def cmd_tray(args: argparse.Namespace) -> int:
     return app.run()
 
 
-def _handle_share_interactive(
-    ref: object,
-    args: argparse.Namespace,
-    *,
-    on_folder_chosen: "Callable[[str], None] | None" = None,
-) -> None:
-    """对一个分享执行：解析 → 勾选 → 下载。全程不用模态框。
+def parse_share_only(share, password=""):
+    """只做解析（纯网络），可在后台线程安全调用。
 
-    on_folder_chosen: 用户在勾选窗口里改了输出目录时回调，
-    供托盘持久化并用于下一次。
+    刻意不碰任何 Qt 对象。
     """
-    from .downloader import Downloader
+    with QuarkClient(share, password) as client:
+        return client.list_files()
+
+
+def download_tree(tree, share, password, files, folder, args):
+    """把选中的文件推送到下载器并等待结果。纯网络与子进程，可在后台线程调用。"""
+    events = []
+
+    def on_event(event, job):
+        icon = {
+            "submitted": "→", "done": "✓", "failed": "✗",
+            "skipped": "=", "retry": "↻", "stale": "!",
+        }.get(event, "·")
+        name = getattr(getattr(job, "file", None), "name", "")
+        line = f"{icon} {name}"
+        events.append(line)
+        print(f"  {line}")
+
+    with QuarkClient(share, password) as client:
+        downloader = Downloader(
+            client,
+            folder=folder or None,
+            ledger_path=args.ledger,
+            max_retries=args.retries,
+            poll_interval=args.interval,
+            wait_forever=not getattr(args, "no_wait", False),
+            on_event=on_event,
+        )
+        downloader.run(files)
+        summary = downloader.summary()
+
+    return {"summary": summary, "events": events}
+
+
+def _handle_share_interactive(ref, args, *, on_folder_chosen=None):
+    """命令行路径：解析 → 勾选 → 下载，全程主线程同步。
+
+    注意：此函数会创建 Qt 对话框，**只能在主线程调用**。
+    托盘场景请改用 parse_share_only + download_tree 分两步，
+    由调用方保证「勾选在主线程、下载在后台」。
+    """
     from .ghd import download_folder as ghd_download_folder
 
     share = getattr(ref, "url", str(ref))
@@ -347,16 +381,17 @@ def _handle_share_interactive(
 
     print(f"正在解析：{share}")
     try:
-        with QuarkClient(share, password) as client:
-            tree = client.list_files()
+        tree = parse_share_only(share, password)
     except QuarkError as exc:
         print(f"解析失败：{exc}", file=sys.stderr)
+        return
+    if tree is None or not tree.files:
+        print("分享里没有文件", file=sys.stderr)
         return
 
     print(f"解析完成：{len(tree.files)} 个文件，共 {human_size(tree.total_size)}")
 
-    chosen = _choose_files(tree, args.folder or ghd_download_folder(), args)
-    files, folder = chosen
+    files, folder = _choose_files(tree, args.folder or ghd_download_folder(), args)
     if files is None:
         print("已取消")
         return
@@ -366,26 +401,11 @@ def _handle_share_interactive(
         except Exception:
             pass
 
-    def on_event(event: str, job: object) -> None:
-        icon = {
-            "submitted": "→", "done": "✓", "failed": "✗",
-            "skipped": "=", "retry": "↻", "stale": "!",
-        }.get(event, "·")
-        name = getattr(getattr(job, "file", None), "name", "")
-        print(f"  {icon} {name}")
-
-    with QuarkClient(share, password) as client:
-        downloader = Downloader(
-            client,
-            folder=folder,
-            ledger_path=args.ledger,
-            max_retries=args.retries,
-            poll_interval=args.interval,
-            wait_forever=False,
-            on_event=on_event,
-        )
-        downloader.run(files)
-    print(f"结果：{downloader.summary()}")
+    print(f"选中 {len(files)} 个文件，输出到 {folder or '（下载器默认）'}")
+    print("-" * 70)
+    result = download_tree(tree, share, password, files, folder, args)
+    print("-" * 70)
+    print(f"结果: {result['summary']}")
 
 
 def build_parser() -> argparse.ArgumentParser:

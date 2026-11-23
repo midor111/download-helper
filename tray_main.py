@@ -1,9 +1,10 @@
-"""托盘版入口：双击即启动，不显示控制台。
+"""托盘版入口：双击即启动。
 
-关键点：
-- 耗时处理（解析 + 推送下载 + 轮询）必须放后台线程，
-  否则 UI 会卡死数小时（详见 dlhelper/task_runner.py 的说明）。
-- 无控制台时把日志写到 ~/.dlhelper/tray.log，便于排查。
+界面说明：
+- 首次启动会显示一个主窗口（任务说明 + 操作按钮），双击额外启动的实例
+  或双击托盘图标都会把窗口唤到前台。关闭窗口只是收进托盘，不退出程序。
+- 处理分享时：解析在后台线程，勾选窗口回主线程弹出，下载再回后台。
+  这样既不会卡死界面，也不会因为跨线程操作 Qt 而崩溃。
 """
 
 from __future__ import annotations
@@ -27,52 +28,125 @@ def _log(message: str) -> None:
 
 def main() -> int:
     try:
-        from dlhelper.ghd import download_folder
-        from dlhelper.tray import TrayApp
-        from dlhelper.task_runner import TaskRunner
+        from dlhelper.single_instance import InstanceLock, activate_existing
     except Exception as exc:  # noqa: BLE001
         _log(f"导入失败: {exc}")
+        return 1
+
+    lock = InstanceLock()
+    if not lock.__enter__().acquired:
+        # 已有实例在跑：唤起它的窗口，然后自己退出
+        activate_existing()
+        _log("已有实例在运行，已请求唤起窗口")
+        return 0
+
+    try:
+        from dlhelper.ghd import download_folder
+        from dlhelper.task_runner import TaskRunner
+        from dlhelper.tray import TrayApp
+    except Exception as exc:  # noqa: BLE001
+        _log(f"导入失败: {exc}")
+        lock.release()
         return 1
 
     try:
         output_folder = download_folder("")
         app = TrayApp(auto_clipboard=True, folder=output_folder)
-
-        # 后台执行器：保证 UI 永不因为下载而卡住
         runner = TaskRunner(max_workers=2, parent=app)
+        app.runner = runner
 
         runner.started.connect(lambda name: _log(f"任务开始: {name}"))
         runner.finished.connect(lambda name: _log(f"任务完成: {name}"))
-        runner.failed.connect(
-            lambda name, err: (_log(f"任务失败 {name}: {err}"), app.notify("处理失败", err[:120]))
-        )
+        runner.failed.connect(lambda name, err: _log(f"任务失败 {name}: {err}"))
 
         def on_share(ref: object) -> None:
+            """主线程回调：先解析（后台），再勾选（主线程），最后下载（后台）。"""
             _log(f"检测到分享: {ref}")
-            from dlhelper.cli import _handle_share_interactive
+            app.set_status(f"正在解析 {ref}")
 
-            def work() -> None:
-                # 构造与命令行一致的参数对象。folder 用托盘当前的输出目录，
-                # 否则用户在界面里改过的目录会被丢掉。
-                args = _TrayArgs(folder=app.folder or output_folder)
-                _handle_share_interactive(
-                    ref, args, on_folder_chosen=lambda f: app.sync_folder(f)
+            def parse_work() -> None:
+                from dlhelper.cli import parse_share_only
+
+                share = getattr(ref, "url", str(ref))
+                password = getattr(ref, "password", "")
+                try:
+                    tree = parse_share_only(share, password)
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"解析失败: {exc}")
+                    app.after(lambda: app.notify("解析失败", str(exc)[:120]))
+                    app.after(lambda: app.set_status("就绪"))
+                    return
+
+                # 解析完成，回主线程弹勾选窗口
+                app.after(lambda: pick_and_download(tree, share, password))
+
+            runner.submit(f"解析 {ref}", parse_work)
+
+        def pick_and_download(tree, share: str, password: str) -> None:
+            """主线程：弹勾选窗口（Qt 控件必须在这里创建）。"""
+            if not tree or not tree.files:
+                app.notify("没有文件", "这个分享里没有可下载的文件")
+                app.set_status("就绪")
+                return
+
+            from dlhelper.cli import _choose_files
+
+            args = _TrayArgs(folder=app.folder or output_folder)
+            files, folder = _choose_files(tree, args.folder, args)
+            if files is None:
+                app.set_status("已取消")
+                app.notify("已取消", "没有选择任何文件")
+                return
+
+            if folder:
+                app.sync_folder(folder)
+                args.folder = folder
+
+            app.set_status(f"正在下载 {len(files)} 个文件")
+
+            def download_work() -> None:
+                from dlhelper.cli import download_tree
+
+                _log(f"开始下载 {len(files)} 个文件 -> {folder}")
+                try:
+                    result = download_tree(tree, share, password, files, folder, args)
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"下载失败: {exc}")
+                    app.after(lambda: app.notify("下载失败", str(exc)[:120]))
+                    app.after(lambda: app.set_status("就绪"))
+                    return
+
+                summary = result.get("summary", {})
+                _log(f"下载结束: {summary}")
+                done = summary.get("done", 0) + summary.get("skipped", 0)
+                failed = summary.get("failed", 0)
+                app.after(
+                    lambda: app.notify(
+                        "下载完成" if not failed else "部分失败",
+                        f"成功 {done} 个，失败 {failed} 个",
+                    )
                 )
+                app.after(lambda: app.set_status("就绪"))
 
-            runner.submit(f"处理 {ref}", work)
+            runner.submit(f"下载 {len(files)} 个文件", download_work)
 
         app.share_detected.connect(on_share)
-        app.runner = runner  # 持有引用，避免被回收
 
         _log(f"托盘启动，输出目录: {output_folder or '(下载器默认)'}")
+        app.show_main_window()
         return app.run()
     except Exception as exc:  # noqa: BLE001
         _log(f"启动失败: {exc}")
+        import traceback
+
+        _log(traceback.format_exc())
         return 1
+    finally:
+        lock.release()
 
 
 class _TrayArgs:
-    """托盘模式下传给 _handle_share_interactive 的参数。"""
+    """托盘模式下传给下载函数的参数。"""
 
     def __init__(self, *, folder: str = "") -> None:
         self.folder = folder

@@ -536,3 +536,71 @@ Qt6Quick/Qml/Pdf 等只在图形界面才需要的资产。
 | cmd_tray 检查 | 5/5 项通过 |
 | 真实托盘启动 | 未崩溃，菜单 5 项，识别与拖放正常 |
 | 真实配置污染 | 跑完套件后不存在 |
+
+---
+
+## 十四、用户反馈修复：双击无界面 + 闪退
+
+### 反馈原文
+> 为什么双击打不开它的ui界面，点立刻解析才会出来，并且还会闪退
+
+### 根因分析（两条独立的缺陷）
+
+#### 缺陷 15：托盘程序根本没有主窗口
+`tray_main.py` 只创建了 `QSystemTrayIcon` 并进入事件循环，
+没有任何窗口。用户双击 exe 后，程序确实启动了（日志有记录），
+但界面上只在通知区域多一个小图标 —— 极易被当成「没打开」。
+「点立即解析才出来窗口」正是因为那一刻弹的是**勾选对话框**，
+不是主窗口。
+
+#### 缺陷 16（闪退直接原因）：后台线程创建 Qt 控件
+第二轮为了修「界面卡死」，把 `_handle_share_interactive` 整体丢进
+`TaskRunner` 的后台线程。而该函数内部会执行：
+```
+_choose_files -> QApplication.instance() + FilePickerDialog.exec()
+```
+Qt 要求所有控件只能在主线程创建与运行。实测证据：
+```
+[后台] 即将 exec()
+QObject::startTimer: current thread's event dispatcher has already been destroyed
+QWaitCondition: Destroyed while threads are still waiting
+```
+后台线程**没有事件分发器**，`exec()` 进去就出不来；在打包后的 Qt 上
+这会直接崩进程，且不抛 Python 异常 —— 所以日志里只有「任务开始」没有下文。
+
+#### 缺陷 17：after() 的回调根本没执行
+修复过程中发现 `TrayApp.after()` 用了
+`QMetaObject.invokeMethod(..., Q_ARG(object, func))`，
+实测抛 `Unable to find a QMetaType for "object"`，
+异常被吞掉，回调静默丢失。若不发现这点，「解析完回主线程弹窗」的链路依旧断。
+
+### 修复方案
+
+**职责重新划分**（核心）：
+| 阶段 | 线程 | 原因 |
+|---|---|---|
+| 解析分享（token/detail/preview） | 后台 | 纯网络，避免卡 UI |
+| 弹勾选窗口 | **主线程** | Qt 控件只能主线程 |
+| 提交下载 + 轮询 | 后台 | 调 ghd.exe 子进程 + 长等待 |
+
+为此把 `_handle_share_interactive` 拆成三个可独立调用的函数：
+`parse_share_only` / `_choose_files`（保持原样）/ `download_tree`。
+
+**其他修复**：
+- 新增 `main_window.MainWindow`：双击启动即显示，含输入框、快捷操作、状态区；
+  关闭时收进托盘不退出；双击托盘图标可重新唤出。
+- `after()` 改用「信号 + 队列」：`_call_requested` 信号跨线程发射时
+  自动排队到主线程执行，不再依赖 `Q_ARG(object)`。
+- 新增 `single_instance.InstanceLock`：防止重复双击启动多个进程
+  （多实例会争抢托盘图标、复制一次触发两次下载）；
+  第二个实例会写信号文件，已有实例检测到后把窗口唤到前台。
+
+### 验收（真实 Windows 平台，非 offscreen）
+| 项 | 结果 |
+|---|---|
+| 启动后主窗口可见 | ✅ 标题 Download Helper，状态「就绪」 |
+| after() 回调线程 | ✅ MainThread |
+| 双击托盘唤起窗口 | ✅ 隐藏后双击恢复可见 |
+| 文件拖放识别 | ✅ 提取出 dragtest2 |
+| 单元测试 | 165 项通过 |
+| prove-it | 后台碰 Qt：注入后 1 failed / 恢复 4 passed；after 失效：注入后 1 failed / 恢复 1 passed |

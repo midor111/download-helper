@@ -18,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -127,6 +127,7 @@ class TrayApp(QObject):
 
     share_detected = Signal(object)     # ShareRef
     status_changed = Signal(str)
+    _call_requested = Signal()          # 后台线程请求在主线程执行回调
 
     def __init__(self, *, auto_clipboard: bool = True, folder: str = "") -> None:
         super().__init__()
@@ -136,9 +137,12 @@ class TrayApp(QObject):
         self.folder = load_last_folder() or folder
         self._last_text = ""
         self._recent: dict[str, float] = {}
+        self._pending_calls: list = []
 
         self.app = QApplication.instance() or QApplication(sys.argv)
         self.app.setQuitOnLastWindowClosed(False)
+
+        self._call_requested.connect(self._run_queued_call, Qt.ConnectionType.QueuedConnection)
 
         self.icon = make_icon()
         self.tray = DropTrayIcon(self.icon, self)
@@ -156,6 +160,12 @@ class TrayApp(QObject):
 
         # 记住当前剪贴板，避免启动时把旧内容当新输入
         self._last_text = self._clipboard_text()
+
+        # 重复双击 exe 时，新实例会写一个信号文件；这里定期检查并唤起窗口
+        self._activate_timer = QTimer(self)
+        self._activate_timer.setInterval(800)
+        self._activate_timer.timeout.connect(self._check_activate_signal)
+        self._activate_timer.start()
 
         # 后台执行器由外部注入（tray_main 会设置）；退出时要确保被关闭，
         # 否则非守护线程会让进程挂住不退。
@@ -202,7 +212,16 @@ class TrayApp(QObject):
         menu.addAction(act_quit)
 
         self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self._on_tray_activated)
         self.menu = menu
+
+    def _on_tray_activated(self, reason) -> None:
+        """双击托盘图标 → 打开主窗口。"""
+        try:
+            if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+                self.show_main_window()
+        except Exception:
+            pass
 
     # ---------- 通知 ----------
 
@@ -317,11 +336,21 @@ class TrayApp(QObject):
     # ---------- 其他 ----------
 
     def _on_quit(self) -> None:
-        """退出清理：停定时器、关线程池，避免进程残留。"""
+        """退出清理：停定时器、关线程池、关窗口，避免进程残留。"""
         try:
             self.timer.stop()
         except Exception:
             pass
+        try:
+            self._activate_timer.stop()
+        except Exception:
+            pass
+        window = getattr(self, "window", None)
+        if window is not None:
+            try:
+                window.hide()
+            except Exception:
+                pass
         runner = getattr(self, "runner", None)
         if runner is not None:
             try:
@@ -330,6 +359,84 @@ class TrayApp(QObject):
                 pass
         for recent in (self._recent,):
             recent.clear()
+
+    def _check_activate_signal(self) -> None:
+        """另一个实例请求唤起窗口时，把主窗口显示到前台。"""
+        try:
+            marker = Path.home() / ".dlhelper" / "activate.signal"
+            if not marker.exists():
+                return
+            marker.unlink()
+            self.show_main_window()
+            self.notify("已唤起", "程序已在运行")
+        except OSError:
+            pass
+
+    def after(self, func) -> None:
+        """把回调排到主线程执行。
+
+        后台线程绝不能直接碰 Qt 控件，必须经这里转一次。
+
+        实现说明（踩过的坑）：不能用 QMetaObject.invokeMethod + Q_ARG(object, func)
+        —— Qt 元系统没有 "object" 这个 QMetaType，会抛
+        "Unable to find a QMetaType for object"，回调静默丢失。
+        改用信号 + 队列：self._call_requested 是 Qt 信号，
+        跨线程发射时自动排队到接收者所在线程（主线程）执行。
+        """
+        if self._is_main_thread():
+            try:
+                func()
+            except Exception:
+                pass
+            return
+
+        # 暂存回调，发射信号；真正执行在 _run_queued_call（主线程）
+        self._pending_calls.append(func)
+        try:
+            self._call_requested.emit()
+        except RuntimeError:
+            # 对象已销毁
+            self._pending_calls.clear()
+
+    @Slot()
+    def _run_queued_call(self) -> None:
+        """在主线程里消费挂起的回调。"""
+        pending, self._pending_calls = self._pending_calls, []
+        for func in pending:
+            try:
+                func()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _is_main_thread() -> bool:
+        import threading
+
+        return threading.current_thread() is threading.main_thread()
+
+    def set_status(self, text: str) -> None:
+        """更新状态（托盘提示 + 主窗口）。"""
+        self.status_changed.emit(text)
+        try:
+            self.tray.setToolTip(f"Download Helper — {text}")
+        except Exception:
+            pass
+        window = getattr(self, "window", None)
+        if window is not None:
+            try:
+                window.set_status(text)
+            except Exception:
+                pass
+
+    def show_main_window(self) -> None:
+        """显示主窗口（首次启动、双击托盘、重复启动都会调）。"""
+        from .main_window import MainWindow
+
+        if getattr(self, "window", None) is None:
+            self.window = MainWindow(self)
+        self.window.show()
+        self.window.raise_()
+        self.window.activateWindow()
 
     def sync_folder(self, folder: str) -> None:
         """勾选窗口可能改了输出目录，这里同步回托盘并持久化。"""
