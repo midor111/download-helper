@@ -13,6 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from dlhelper.models import FileTree, RemoteFile, ShareInfo  # noqa: E402
@@ -141,4 +142,53 @@ class TestExtStats:
         dialog = FilePickerDialog(tree)
         stats = dialog._ext_stats()
         assert stats[0] == ("mkv", 5)
+        dialog.close()
+
+class TestFilteredSelectionSemantics:
+    """回归：按钮文案是「只选当前筛选结果」，隐藏项必须被取消。
+
+    曾经的 bug：只做了「选中可见行」，被过滤掉的文件仍保持勾选，
+    用户以为只下筛选出的 8 个 mkv，实际连带下了隐藏的 txt 和 rar。
+    """
+
+    def test_only_filtered_unchecks_hidden_rows(self, app):
+        dialog = FilePickerDialog(make_tree())
+        dialog._set_all(True)                     # 先全选 4 项
+
+        index = dialog.ext_box.findData("mkv")    # 过滤成只剩 1 行
+        dialog.ext_box.setCurrentIndex(index)
+
+        dialog._set_all(True, filtered_only=True)
+        dialog._accept()
+
+        assert [f.fid for f in dialog.selected] == ["a"], (
+            "只应保留筛选出的 movie.mkv，隐藏的 nfo/srt/rar 必须被取消"
+        )
+        dialog.close()
+
+    def test_hidden_rows_are_unchecked_not_just_ignored(self, app):
+        dialog = FilePickerDialog(make_tree())
+        dialog._set_all(True)
+        index = dialog.ext_box.findData("mkv")
+        dialog.ext_box.setCurrentIndex(index)
+        dialog._set_all(True, filtered_only=True)
+
+        from dlhelper.picker import COL_CHECK
+
+        # 直接检查被隐藏行的勾选状态，而不只看最终结果
+        for row in range(dialog.table.rowCount()):
+            if dialog.table.isRowHidden(row):
+                state = dialog.table.item(row, COL_CHECK).checkState()
+                assert state == Qt.CheckState.Unchecked, f"第 {row} 行被隐藏但仍勾选"
+        dialog.close()
+
+    def test_summary_count_matches_visible_after_filter_select(self, app):
+        dialog = FilePickerDialog(make_tree())
+        dialog._set_all(True)
+        index = dialog.ext_box.findData("mkv")
+        dialog.ext_box.setCurrentIndex(index)
+        dialog._set_all(True, filtered_only=True)
+
+        # 「已选 N 项」必须与实际会下载的数量一致
+        assert "1 项" in dialog.picked.text(), dialog.picked.text()
         dialog.close()

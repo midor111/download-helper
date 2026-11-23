@@ -193,10 +193,23 @@ class FilePickerDialog(QDialog):
         ]
 
     def _set_all(self, checked: bool, *, filtered_only: bool = False) -> None:
-        rows = self._visible_rows() if filtered_only else range(self.table.rowCount())
+        """设置勾选状态。
+
+        filtered_only=True 时语义是「**只**选当前筛选结果」：
+        可见行全部选中，被过滤掉的行全部取消。
+        早期实现只做了「选中可见行」，隐藏项仍保持勾选，
+        结果用户以为只下了筛选出的文件，实际连带下一堆没看见的 —— 已修正。
+        """
+        visible = set(self._visible_rows())
         state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
         self.table.blockSignals(True)
-        for row in rows:
+        for row in range(self.table.rowCount()):
+            if filtered_only and row not in visible:
+                # 被过滤掉的一律取消
+                cell = self.table.item(row, COL_CHECK)
+                if cell:
+                    cell.setCheckState(Qt.CheckState.Unchecked)
+                continue
             cell = self.table.item(row, COL_CHECK)
             if cell:
                 cell.setCheckState(state)
