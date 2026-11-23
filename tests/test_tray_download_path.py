@@ -1,0 +1,368 @@
+"""回归：托盘下载路径必须能真正跑起来，界面提示不能撒谎。
+
+两条都来自真实故障（2026-11-23）：
+
+1. 托盘点下载后 1 秒内就失败，日志只有一行
+   下载失败: name 'Downloader' is not defined。
+   原因：cli.py 的各入口都在函数内 import，而 download_tree 漏了，
+   模块级也没有这个名字 —— 只有真正走到那条分支才炸，测试没覆盖到。
+
+2. 任务早已结束，主窗口却一直显示「后台有任务在执行」。
+   原因：提示只在 set_status 时刷新，而任务结束没有任何事件通知界面。
+"""
+
+from __future__ import annotations
+
+import os
+import time
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import tempfile  # noqa: E402
+
+os.environ.setdefault("DLHELPER_HOME", tempfile.mkdtemp(prefix="dlhelper_test_"))
+
+
+class TestDownloadTreeResolvesDownloader:
+    """download_tree 必须自己拿得到 Downloader，不能依赖别的函数先 import。"""
+
+    def test_downloader_is_reachable_inside_download_tree(self):
+        import inspect
+
+        from dlhelper import cli
+
+        source = inspect.getsource(cli.download_tree)
+        assert "Downloader(" in source, "download_tree 仍然要构造 Downloader"
+        assert "from .downloader import Downloader" in source, (
+            "download_tree 内部必须导入 Downloader，否则运行时 NameError"
+        )
+
+    def test_no_nameerror_during_tray_download(self, tmp_path, monkeypatch):
+        """真跑一次 download_tree（网络与 ghd 全部打桩），不得抛 NameError。
+
+        这条是核心回归：只检查源码字符串不够，必须让函数真的执行到
+        构造 Downloader 的那一行。
+        """
+        from dlhelper import cli
+        from dlhelper.models import FileTree, RemoteFile, ShareInfo
+
+        created = {}
+
+        class FakeClient:
+            share_key = "share-key"
+
+            def __init__(self, *a, **kw) -> None:
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def get_direct_link(self, item):
+                class Link:
+                    url = "https://example.invalid/f.bin"
+                    expires_in = 3600
+                    via = "test"
+
+                return Link()
+
+            def download_headers(self, link):
+                return {}
+
+        class FakeGhd:
+            def add(self, url, **kw):
+                created["url"] = url
+                created["name"] = kw.get("name")
+
+                class Task:
+                    task_id = "T1"
+                    name = kw.get("name") or ""
+
+                return Task()
+
+            def task(self, task_id):
+                class T:
+                    status = "completed"
+                    name = created.get("name") or ""
+                    error = None
+
+                return T()
+
+            def remove(self, *a):
+                return None
+
+        monkeypatch.setattr(cli, "QuarkClient", FakeClient)
+
+        import dlhelper.downloader as dl
+
+        monkeypatch.setattr(dl, "GhostDownloader", FakeGhd)
+
+        tree = FileTree(info=ShareInfo(share_key="share-key"), files=[])
+        files = [RemoteFile(fid="f1", name="a.bin", size=3)]
+
+        class Args:
+            ledger = str(tmp_path / "ledger.json")
+            retries = 0
+            interval = 0.01
+            no_wait = True
+
+        result = cli.download_tree(tree, "share-url", "", files, str(tmp_path), Args)
+
+        assert "summary" in result
+        assert created.get("name") == "a.bin", "必须显式传文件名，否则 ghd 退化成 .bin"
+        assert result["summary"].get("done") == 1
+
+
+class TestHintTracksRunnerState:
+    """界面提示必须跟着真实任务状态走，不能残留。"""
+
+    @pytest.fixture(scope="module")
+    def app(self):
+        pytest.importorskip("PySide6")
+        from PySide6.QtWidgets import QApplication
+
+        return QApplication.instance() or QApplication([])
+
+    def test_hint_clears_after_task_finishes(self, app):
+        from dlhelper.main_window import MainWindow
+        from dlhelper.task_runner import TaskRunner
+        from dlhelper.tray import TrayApp
+
+        tray = TrayApp(auto_clipboard=False)
+        runner = TaskRunner(max_workers=1)
+        tray.runner = runner
+        win = MainWindow(tray)
+        tray.window = win
+
+        runner.submit("下载 1 个文件", lambda: time.sleep(0.3))
+        app.processEvents()
+        assert "后台有任务在执行" in win.hint.text(), "任务在跑时必须显示"
+
+        # 任务结束：不需要任何人调 set_status，提示应自行消失
+        end = time.time() + 2.0
+        while time.time() < end:
+            app.processEvents()
+            time.sleep(0.02)
+
+        assert not runner.busy
+        assert "后台有任务在执行" not in win.hint.text(), (
+            "任务结束后提示仍在，界面在撒谎：" + win.hint.text()
+        )
+        runner.shutdown()
+
+    def test_hint_keeps_state_after_set_status(self, app):
+        from dlhelper.main_window import MainWindow
+        from dlhelper.task_runner import TaskRunner
+        from dlhelper.tray import TrayApp
+
+        tray = TrayApp(auto_clipboard=False)
+        runner = TaskRunner(max_workers=1)
+        tray.runner = runner
+        win = MainWindow(tray)
+        tray.window = win
+
+        runner.submit("x", lambda: time.sleep(0.4))
+        app.processEvents()
+        tray.set_status("正在下载 1 个文件")
+        app.processEvents()
+        assert "后台有任务在执行" in win.hint.text()
+
+        end = time.time() + 2.0
+        while time.time() < end:
+            app.processEvents()
+            time.sleep(0.02)
+        assert "后台有任务在执行" not in win.hint.text()
+        runner.shutdown()
+
+    def test_hint_refresh_works_without_show(self, app):
+        """窗口未显示（未走 showEvent）时，_refresh_hint 也必须能刷新提示。
+
+        托盘常驻场景窗口是隐藏的，提示仍要正确；只是定时器被刻意停掉。
+        """
+        from dlhelper.main_window import MainWindow
+        from dlhelper.task_runner import TaskRunner
+        from dlhelper.tray import TrayApp
+
+        tray = TrayApp(auto_clipboard=False)
+        runner = TaskRunner(max_workers=1)
+        tray.runner = runner
+        win = MainWindow(tray)
+        tray.window = win
+
+        runner.submit("x", lambda: time.sleep(0.3))
+        app.processEvents()
+        win._refresh_hint()
+        assert "后台有任务在执行" in win.hint.text()
+
+        end = time.time() + 2.0
+        while time.time() < end:
+            app.processEvents()
+            time.sleep(0.02)
+        win._refresh_hint()
+        assert "后台有任务在执行" not in win.hint.text()
+        runner.shutdown()
+
+
+class TestLedgerPathIsStable:
+    """账本默认位置必须与工作目录无关，否则去重记录会分散到各处。"""
+
+    def test_default_ledger_path_is_absolute(self):
+        from pathlib import Path
+
+        from dlhelper.downloader import default_ledger_path
+
+        path = default_ledger_path()
+        assert path.is_absolute(), "相对路径会跟着工作目录漂移"
+        assert path.name == "ledger.json"
+        assert Path(os.environ["DLHELPER_HOME"]) in path.parents, (
+            "测试环境下必须落在 DLHELPER_HOME，不能污染真实目录"
+        )
+
+    def test_tray_args_uses_stable_ledger(self):
+        import sys
+        from pathlib import Path
+
+        sys.path.insert(0, str(Path.cwd()))
+        import tray_main
+
+        args = tray_main._TrayArgs(folder="")
+        assert Path(args.ledger).is_absolute()
+
+class TestSessionTokenIsCarriedAcrossStages:
+    """回归：解析与下载分属两个 QuarkClient 时，必须沿用同一个 stoken。
+
+    实测（2026-11-23，夸克分享 https://pan.quark.cn/s/55c3ef544560）：
+      - 同一个 client 内 list_files 后立刻 get_direct_link：preview 成功
+      - 解析用 client A、下载用 client B：download 回 41020
+        「转存文件token校验异常」
+    原因是 fid_token 与 stoken 属同一次会话。托盘正是分两阶段开 client 的，
+    所以 stoken 必须显式传递。
+    """
+
+    def test_parse_share_only_can_return_session(self, monkeypatch):
+        from dlhelper import cli
+
+        class FakeClient:
+            stoken = "STOKEN-123"
+
+            def __init__(self, *a, **kw) -> None:
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def list_files(self):
+                return "TREE"
+
+        monkeypatch.setattr(cli, "QuarkClient", FakeClient)
+
+        assert cli.parse_share_only("x") == "TREE"
+        assert cli.parse_share_only("x", return_session=True) == ("TREE", "STOKEN-123")
+
+    def test_download_tree_adopts_given_stoken(self, tmp_path, monkeypatch):
+        """download_tree 收到 stoken 时必须交给 client，不能自己另起会话。"""
+        from dlhelper import cli
+        from dlhelper.models import FileTree, RemoteFile, ShareInfo
+
+        adopted = {}
+
+        class FakeClient:
+            share_key = "sk"
+
+            def __init__(self, *a, **kw) -> None:
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def adopt_session(self, stoken):
+                adopted["stoken"] = stoken
+
+            def get_direct_link(self, item):
+                class Link:
+                    url = "https://example.invalid/f.bin"
+                    expires_in = 3600
+                    via = "test"
+
+                return Link()
+
+            def download_headers(self, link):
+                return {}
+
+        class FakeGhd:
+            def add(self, url, **kw):
+                class Task:
+                    task_id = "T1"
+                    name = kw.get("name") or ""
+
+                return Task()
+
+            def task(self, task_id):
+                class T:
+                    status = "completed"
+                    name = "a.bin"
+                    error = None
+
+                return T()
+
+            def remove(self, *a):
+                return None
+
+        monkeypatch.setattr(cli, "QuarkClient", FakeClient)
+
+        import dlhelper.downloader as dl
+
+        monkeypatch.setattr(dl, "GhostDownloader", FakeGhd)
+
+        tree = FileTree(info=ShareInfo(share_key="sk"), files=[])
+
+        class Args:
+            ledger = str(tmp_path / "l.json")
+            retries = 0
+            interval = 0.01
+            no_wait = True
+
+        cli.download_tree(
+            tree, "share", "", [RemoteFile(fid="f", name="a.bin", size=1)],
+            str(tmp_path), Args, stoken="STOKEN-123",
+        )
+
+        assert adopted.get("stoken") == "STOKEN-123", (
+            "下载阶段必须沿用解析阶段的 stoken，否则 41020"
+        )
+
+    def test_adopt_session_sets_token(self):
+        from dlhelper.quark import QuarkClient
+
+        client = QuarkClient("https://pan.quark.cn/s/abc123")
+        try:
+            assert client.stoken == ""
+            client.adopt_session("TOKEN-XYZ")
+            assert client.stoken == "TOKEN-XYZ"
+            # 空值不应把已有会话清掉
+            client.adopt_session("")
+            assert client.stoken == "TOKEN-XYZ"
+        finally:
+            client.close()
+
+    def test_tray_main_passes_stoken_between_stages(self):
+        import inspect
+        import sys
+        from pathlib import Path
+
+        sys.path.insert(0, str(Path.cwd()))
+        import tray_main
+
+        src = Path("tray_main.py").read_text(encoding="utf-8")
+        assert "return_session=True" in src, "解析阶段必须带回 stoken"
+        assert "stoken=stoken" in src, "下载阶段必须把 stoken 传下去"

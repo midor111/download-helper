@@ -27,6 +27,8 @@ _research/
 .DS_Store
 Thumbs.db
 
-# Typora 本地图片路径（文档里引用的截图不入库）
+# Typora 本地图片路径（随手截的图不入库，只放行明确要用的）
 *.png
 !docs/images/*.png
+!assets/*.png
+!assets/*/*.png
