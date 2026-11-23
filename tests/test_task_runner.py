@@ -219,3 +219,29 @@ class TestFolderPersistence:
         before = tray.folder
         tray.sync_folder("")
         assert tray.folder == before
+
+class TestCliTrayUsesRunner:
+    """回归：命令行版托盘（cmd_tray）也必须走后台，不能只修 tray_main。"""
+
+    def test_cmd_tray_submits_to_runner(self):
+        from pathlib import Path
+
+        source = Path("src/dlhelper/cli.py").read_text(encoding="utf-8")
+        start = source.index("def cmd_tray")
+        end = source.index("def build_parser", start)
+        body = source[start:end]
+
+        assert "TaskRunner" in body, "cmd_tray 必须使用后台执行器"
+        assert "runner.submit(" in body, "耗时的分享处理必须提交到后台"
+
+    def test_on_share_wraps_handler_in_work(self):
+        from pathlib import Path
+
+        source = Path("src/dlhelper/cli.py").read_text(encoding="utf-8")
+        start = source.index("def cmd_tray")
+        on_share = source.index("def on_share", start)
+        submit = source.index("runner.submit(", on_share)
+        work = source[on_share:submit]
+
+        assert "def work() -> None:" in work, "应把耗时调用包进 work()"
+        assert "_handle_share_interactive(" in work

@@ -280,15 +280,25 @@ def cmd_tray(args: argparse.Namespace) -> int:
         return 3
 
     from .ghd import download_folder
+    from .task_runner import TaskRunner
 
     app = TrayApp(
         auto_clipboard=not args.no_clipboard,
         folder=args.folder or download_folder(),
     )
 
+    # 耗时处理必须走后台，否则托盘收到链接后界面会卡死数小时
+    runner = TaskRunner(max_workers=2, parent=app)
+    runner.failed.connect(lambda name, err: print(f"[失败] {name}: {err}", file=sys.stderr))
+    app.runner = runner
+
     def on_share(ref: object) -> None:
         print(f"[链接] {ref}")
-        _handle_share_interactive(ref, args)
+
+        def work() -> None:
+            _handle_share_interactive(ref, args, on_folder_chosen=app.sync_folder)
+
+        runner.submit(f"处理 {ref}", work)
 
     app.share_detected.connect(on_share)
 
@@ -303,7 +313,8 @@ def cmd_tray(args: argparse.Namespace) -> int:
         else:
             print(f"传入的链接无法识别：{parsed.reason}", file=sys.stderr)
 
-    # --once：不进入事件循环，用于脚本化验证
+    # --once：不进入事件循环，用于脚本化验证。
+    # 这条路径刻意保持同步——它就是给脚本/CI 用的，需要按顺序返回结果。
     if args.once:
         result = __import__("dlhelper.extract", fromlist=["x"]).extract_from_clipboard()
         if result.ok:

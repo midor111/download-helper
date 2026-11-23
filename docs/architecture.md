@@ -500,3 +500,39 @@ CI：Windows runner 上跑 pytest（Python 3.12 / 3.13）
 | 真实托盘启动 | 未崩溃，菜单 5 项，链接识别与拖放正常 |
 | 真实配置污染 | 跑完套件后不存在 |
 | 打包 | 重新构建成功 |
+
+### 缺陷 12：命令行版托盘同样会卡死
+
+修完 `tray_main.py` 后遗漏了 `cli.py` 的 `cmd_tray` —— 它同样在
+`share_detected` 里直接调 `_handle_share_interactive`。
+修一个入口时要 grep 全部入口，不能只看主路径。
+
+修复：`cmd_tray` 也改用 `TaskRunner`；`--once` 路径刻意保持同步
+（它是给脚本/CI 用的，需要按顺序返回）。
+
+回归测试：`TestCliTrayUsesRunner` 检查 `cmd_tray` 函数体内有
+`TaskRunner` 与 `runner.submit`，且耗时调用包在 `work()` 里。
+
+### 缺陷 13：两个打包目标的裁切不一致
+
+观察到 `dist/dl-helper` 273.9MB 而 `dist/DownloadHelper` 103.5MB。
+原因：`cli.py` 用函数内导入引入 PySide6 与 OCR，
+PyInstaller 为命令行版额外收进了 cv2(86MB)、onnxruntime(44MB)、
+Qt6Quick/Qml/Pdf 等只在图形界面才需要的资产。
+
+修复：spec 里给命令行版额外加一层关键字裁剪（`_CLI_DROP_KEYWORDS`），
+明确「要图形界面用 DownloadHelper.exe，要纯命令行用 dl-helper.exe」。
+
+### 缺陷 14：打包时文件被占用
+重新打包时报 `PermissionError: [WinError 5]` 于 `qgif.dll`，
+原因是上一轮启动的托盘进程还在运行、锁住了 DLL。
+打包前必须先结束 `DownloadHelper` / `dl-helper` 进程。
+
+### 第二轮最终验收
+| 项 | 结果 |
+|---|---|
+| 单元测试 | 148 项通过 |
+| UI 阻塞证明 | 注入同步执行后 5 failed / 恢复后 6 passed |
+| cmd_tray 检查 | 5/5 项通过 |
+| 真实托盘启动 | 未崩溃，菜单 5 项，识别与拖放正常 |
+| 真实配置污染 | 跑完套件后不存在 |
