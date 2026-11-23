@@ -1,11 +1,15 @@
-"""文件选择界面：把解析出的文件树变成可勾选的列表。
+"""文件选择界面：Fluent Design 风格，对齐 Ghost Downloader 的视觉语言。
 
-设计要点：
-- 默认全不选，避免误下几百个文件；提供「全选 / 反选 / 按类型选」。
-- 顶部显示总数量与总大小，勾选变化时实时更新「已选 N 项 / X GB」。
-- 支持按文件名搜索，资源分享动辄上千文件。
-- 记住上次输出目录（写进配置）。
-- 解析在开窗之前完成（见 cli.cmd_pick），所以这里只负责纯 UI，不碰网络。
+结构：
+    标题 / 副标题
+    工具条：搜索框 + 类型下拉
+    左侧操作栏（无边框按钮）+ 卡片式文件列表
+    底部分隔线 + 输出目录 + 统计 + 操作按钮
+
+关键决策：
+- 用 QListWidget + 自绘 FileRow 做「一行一卡片」，而不是 QTableWidget。
+  传统表格的行是格子，做不出圆角卡片、行间距与悬浮高亮。
+- 完全不使用模态对话框（历史教训：无头环境下会永久阻塞进程）。
 """
 
 from __future__ import annotations
@@ -13,30 +17,26 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QComboBox,
     QDialog,
+    QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from .file_row import FileRow
 from .models import FileTree, RemoteFile, human_size
-
-COL_CHECK = 0
-COL_INDEX = 1
-COL_SIZE = 2
-COL_NAME = 3
-COL_PATH = 4
+from .theme import build_stylesheet, get_palette
 
 
 class FilePickerDialog(QDialog):
@@ -48,104 +48,134 @@ class FilePickerDialog(QDialog):
         *,
         default_folder: str = "",
         parent: QWidget | None = None,
+        dark: bool | None = None,
     ) -> None:
         super().__init__(parent)
         self.tree = tree
         self.selected: list[RemoteFile] = []
         self.output_folder = default_folder
+        self.palette_ = get_palette(dark)
+        self.rows: list[FileRow] = []
 
         self.setWindowTitle("选择要下载的文件")
-        self.resize(1080, 720)
+        self.resize(1140, 740)
+        self.setStyleSheet(build_stylesheet(self.palette_))
         self._build_ui()
         self._populate()
+        # 构建阶段先不做统计（那时列表还是空的），填充完成后再算
+        self._update_summary()
 
     # ---------- 构建 ----------
 
     def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 18, 22, 16)
+        root.setSpacing(14)
 
-        title = self.tree.info.title or "(无标题)"
-        head = QLabel(f"<b>{title}</b>")
-        head.setTextFormat(Qt.TextFormat.RichText)
-        layout.addWidget(head)
+        # 标题
+        title = QLabel(self.tree.info.title or "(无标题)")
+        title.setObjectName("TitleLabel")
+        root.addWidget(title)
 
         self.summary = QLabel()
-        layout.addWidget(self.summary)
+        self.summary.setObjectName("HintLabel")
+        root.addWidget(self.summary)
 
-        # 过滤行
-        filters = QHBoxLayout()
-        filters.addWidget(QLabel("搜索"))
+        # 工具条
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(10)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("文件名包含…")
+        self.search.setPlaceholderText("搜索文件名或所在文件夹…")
+        self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._apply_filter)
-        filters.addWidget(self.search, 1)
+        toolbar.addWidget(self.search, 1)
 
-        filters.addWidget(QLabel("类型"))
         self.ext_box = QComboBox()
-        self.ext_box.addItem("全部", "")
+        self.ext_box.addItem("全部类型", "")
         for ext, _count in self._ext_stats():
             self.ext_box.addItem(f".{ext}", ext)
         self.ext_box.currentIndexChanged.connect(self._apply_filter)
-        filters.addWidget(self.ext_box)
-        layout.addLayout(filters)
+        toolbar.addWidget(self.ext_box)
+        root.addLayout(toolbar)
 
-        # 表格
-        self.table = QTableWidget(0, 5, self)
-        self.table.setHorizontalHeaderLabels(["选", "#", "大小", "文件名", "所在目录"])
-        self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(COL_CHECK, QHeaderView.ResizeMode.Fixed)
-        header.setSectionResizeMode(COL_INDEX, QHeaderView.ResizeMode.Fixed)
-        header.setSectionResizeMode(COL_SIZE, QHeaderView.ResizeMode.Fixed)
-        header.setSectionResizeMode(COL_NAME, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(COL_PATH, QHeaderView.ResizeMode.Interactive)
-        self.table.setColumnWidth(COL_CHECK, 36)
-        self.table.setColumnWidth(COL_INDEX, 60)
-        self.table.setColumnWidth(COL_SIZE, 96)
-        self.table.setColumnWidth(COL_PATH, 320)
-        layout.addWidget(self.table, 1)
+        # 左侧栏 + 列表
+        body = QHBoxLayout()
+        body.setSpacing(16)
 
-        # 批量操作
-        actions = QHBoxLayout()
-        for text, slot in (
-            ("全选", lambda: self._set_all(True)),
-            ("全不选", lambda: self._set_all(False)),
-            ("反选", self._invert),
-            ("只选当前筛选结果", lambda: self._set_all(True, filtered_only=True)),
+        side = QVBoxLayout()
+        side.setSpacing(2)
+        side.setContentsMargins(0, 0, 0, 0)
+        self.side_buttons = []
+        for text, tip, slot in (
+            ("全选", "勾选所有文件", lambda: self._set_all(True)),
+            ("全不选", "取消所有勾选", lambda: self._set_all(False)),
+            ("反选", "已勾选的取消，未勾选的勾上", self._invert),
+            ("只选筛选结果", "只保留当前筛选出来的文件", lambda: self._set_all(True, filtered_only=True)),
         ):
-            button = QPushButton(text)
-            button.clicked.connect(slot)
-            actions.addWidget(button)
-        actions.addStretch(1)
-        layout.addLayout(actions)
+            btn = QPushButton(text)
+            btn.setObjectName("SideButton")
+            btn.setToolTip(tip)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(slot)
+            side.addWidget(btn)
+            self.side_buttons.append(btn)
+        side.addStretch(1)
+        body.addLayout(side)
+
+        self.list = QListWidget(self)
+        self.list.setObjectName("FileList")
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.list.setSpacing(3)
+        self.list.setFrameShape(QFrame.Shape.NoFrame)
+        self.list.setStyleSheet(
+            f"QListWidget {{ background: {self.palette_.window_bg}; border: none; outline: none; }}"
+        )
+        body.addWidget(self.list, 1)
+        root.addLayout(body, 1)
+
+        # 分隔线
+        line = QFrame()
+        line.setObjectName("Separator")
+        line.setFixedHeight(1)
+        root.addWidget(line)
 
         # 输出目录
-        folder_row = QHBoxLayout()
-        folder_row.addWidget(QLabel("输出目录"))
-        self.folder_label = QLabel(self.output_folder or "（下载器默认目录）")
+        footer = QHBoxLayout()
+        footer.setSpacing(10)
+        folder_box = QVBoxLayout()
+        folder_box.setSpacing(1)
+        caption = QLabel("输出目录")
+        caption.setObjectName("CaptionLabel")
+        folder_box.addWidget(caption)
+        self.folder_label = QLabel(self.output_folder or "使用下载器默认目录")
         self.folder_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        folder_row.addWidget(self.folder_label, 1)
+        folder_box.addWidget(self.folder_label)
+        footer.addLayout(folder_box, 1)
+
         browse = QPushButton("更改…")
         browse.clicked.connect(self._choose_folder)
-        folder_row.addWidget(browse)
-        layout.addLayout(folder_row)
+        footer.addWidget(browse)
+        root.addLayout(footer)
 
-        # 底部
-        bottom = QHBoxLayout()
+        # 统计 + 按钮
+        actions = QHBoxLayout()
+        actions.setSpacing(10)
         self.picked = QLabel()
-        bottom.addWidget(self.picked, 1)
+        self.picked.setObjectName("StatLabel")
+        actions.addWidget(self.picked, 1)
+
         cancel = QPushButton("取消")
         cancel.clicked.connect(self.reject)
-        bottom.addWidget(cancel)
-        self.start_button = QPushButton("开始下载")
-        self.start_button.setDefault(True)
-        self.start_button.clicked.connect(self._accept)
-        bottom.addWidget(self.start_button)
-        layout.addLayout(bottom)
+        actions.addWidget(cancel)
 
-        self._update_summary()
+        self.start_button = QPushButton("开始下载")
+        self.start_button.setObjectName("AccentButton")
+        self.start_button.setDefault(True)
+        self.start_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.start_button.clicked.connect(self._accept)
+        actions.addWidget(self.start_button)
+        root.addLayout(actions)
 
     # ---------- 数据 ----------
 
@@ -157,86 +187,55 @@ class FilePickerDialog(QDialog):
         return sorted(counts.items(), key=lambda pair: -pair[1])[:14]
 
     def _populate(self) -> None:
-        self.table.setRowCount(len(self.tree.files))
-        for row, item in enumerate(self.tree.files):
-            check = QTableWidgetItem()
-            check.setFlags(
-                Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
-            )
-            check.setCheckState(Qt.CheckState.Unchecked)
-            self.table.setItem(row, COL_CHECK, check)
-
-            index_item = QTableWidgetItem(str(row))
-            index_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            self.table.setItem(row, COL_INDEX, index_item)
-
-            size_item = QTableWidgetItem(item.size_text)
-            size_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            self.table.setItem(row, COL_SIZE, size_item)
-
-            self.table.setItem(row, COL_NAME, QTableWidgetItem(item.name))
-            self.table.setItem(row, COL_PATH, QTableWidgetItem(item.parent_path))
-
-        self.table.itemChanged.connect(self._on_item_changed)
+        for index, item in enumerate(self.tree.files):
+            list_item = QListWidgetItem(self.list)
+            list_item.setSizeHint(QSize(0, 56))
+            row = FileRow(index, item, self.palette_)
+            row.check_changed.connect(self._update_summary)
+            self.list.addItem(list_item)
+            self.list.setItemWidget(list_item, row)
+            self.rows.append(row)
 
     # ---------- 交互 ----------
 
-    def _on_item_changed(self, item: QTableWidgetItem) -> None:
-        if item.column() == COL_CHECK:
-            self._update_summary()
-
     def _visible_rows(self) -> list[int]:
-        return [
-            row
-            for row in range(self.table.rowCount())
-            if not self.table.isRowHidden(row)
-        ]
+        """当前未被筛选隐藏的行号。
+
+        以列表控件的隐藏状态为准：_populate 过程中 rows 尚未填完时
+        也必须能正确回答「可见多少行」，否则底部统计会显示 0。
+        """
+        if self.list.count() == 0:
+            return list(range(len(self.tree.files)))
+        return [i for i in range(self.list.count()) if not self.list.item(i).isHidden()]
 
     def _set_all(self, checked: bool, *, filtered_only: bool = False) -> None:
-        """设置勾选状态。
-
-        filtered_only=True 时语义是「**只**选当前筛选结果」：
-        可见行全部选中，被过滤掉的行全部取消。
-        早期实现只做了「选中可见行」，隐藏项仍保持勾选，
-        结果用户以为只下了筛选出的文件，实际连带下一堆没看见的 —— 已修正。
-        """
+        """设置勾选。filtered_only=True 表示「只选当前筛选结果」：
+        可见行选中，被过滤掉的一律取消。"""
         visible = set(self._visible_rows())
-        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
-        self.table.blockSignals(True)
-        for row in range(self.table.rowCount()):
-            if filtered_only and row not in visible:
-                # 被过滤掉的一律取消
-                cell = self.table.item(row, COL_CHECK)
-                if cell:
-                    cell.setCheckState(Qt.CheckState.Unchecked)
+        for i, row in enumerate(self.rows):
+            if filtered_only and i not in visible:
+                row.set_checked(False)
                 continue
-            cell = self.table.item(row, COL_CHECK)
-            if cell:
-                cell.setCheckState(state)
-        self.table.blockSignals(False)
+            row.set_checked(checked)
         self._update_summary()
 
     def _invert(self) -> None:
-        self.table.blockSignals(True)
-        for row in range(self.table.rowCount()):
-            cell = self.table.item(row, COL_CHECK)
-            if cell:
-                cell.setCheckState(
-                    Qt.CheckState.Unchecked
-                    if cell.checkState() == Qt.CheckState.Checked
-                    else Qt.CheckState.Checked
-                )
-        self.table.blockSignals(False)
+        for row in self.rows:
+            row.set_checked(not row.checked)
         self._update_summary()
 
     def _apply_filter(self) -> None:
         keyword = self.search.text().strip().lower()
         ext = self.ext_box.currentData() or ""
-        for row, item in enumerate(self.tree.files):
-            match_text = not keyword or keyword in item.name.lower() or keyword in item.parent_path.lower()
+        for i, item in enumerate(self.tree.files):
+            match_text = (
+                not keyword
+                or keyword in item.name.lower()
+                or keyword in item.parent_path.lower()
+            )
             item_ext = item.name.rsplit(".", 1)[-1].lower() if "." in item.name else "?"
             match_ext = not ext or item_ext == ext
-            self.table.setRowHidden(row, not (match_text and match_ext))
+            self.list.item(i).setHidden(not (match_text and match_ext))
         self._update_summary()
 
     def _choose_folder(self) -> None:
@@ -251,53 +250,34 @@ class FilePickerDialog(QDialog):
             self._update_summary()
 
     def _update_summary(self) -> None:
-        files = self.tree.files
-        chosen = [
-            files[row]
-            for row in range(self.table.rowCount())
-            if self.table.item(row, COL_CHECK)
-            and self.table.item(row, COL_CHECK).checkState() == Qt.CheckState.Checked
-        ]
-        total = sum(f.size for f in chosen)
-        self.summary.setText(
-            f"共 {len(files)} 个文件，合计 {human_size(self.tree.total_size)}"
-        )
-        self.picked.setText(f"已选 {len(chosen)} 项，共 {human_size(total)}")
+        total_files = len(self.tree.files)
+        visible = len(self._visible_rows())
+        chosen = [row.item for row in self.rows if row.checked]
+
+        base = f"共 {total_files} 个文件　·　合计 {human_size(self.tree.total_size)}"
+        # 只有真的在筛选时才提，否则初始状态显示「筛选后 0 个」很怪
+        if visible != total_files:
+            base += f"　·　当前显示 {visible} 个"
+        self.summary.setText(base)
+
+        picked_size = sum(f.size for f in chosen)
+        self.picked.setText(f"已选 {len(chosen)} 项　·　{human_size(picked_size)}")
         self.start_button.setEnabled(bool(chosen))
 
     def _accept(self) -> None:
-        files = self.tree.files
-        self.selected = [
-            files[row]
-            for row in range(self.table.rowCount())
-            if self.table.item(row, COL_CHECK)
-            and self.table.item(row, COL_CHECK).checkState() == Qt.CheckState.Checked
-        ]
+        self.selected = [row.item for row in self.rows if row.checked]
         if not self.selected:
-            # 不弹模态框：在窗口内提示即可。
-            # 模态 QMessageBox 在无界面/自动化场景会永久阻塞（实测踩过）。
             self._flash("还没有选择任何文件", error=True)
             return
         self.accept()
 
     def _flash(self, message: str, *, error: bool = False) -> None:
-        """在底部状态行给出就地提示，替代弹窗。"""
-        color = "#c0392b" if error else "#2c7"
+        """就地提示，绝不弹模态框。"""
+        color = self.palette_.danger if error else self.palette_.success
         self.picked.setText(f'<span style="color:{color}">{message}</span>')
         self.picked.setTextFormat(Qt.TextFormat.RichText)
+        QTimer.singleShot(2200, self._update_summary)
 
-
-def pick_files(
-    tree: FileTree,
-    *,
-    default_folder: str = "",
-) -> tuple[list[RemoteFile], str] | None:
-    """便捷入口：返回 (选中文件, 输出目录)，用户取消则返回 None。"""
-    app = QApplication.instance() or QApplication(sys.argv)
-    dialog = FilePickerDialog(tree, default_folder=default_folder)
-    if dialog.exec() == QDialog.DialogCode.Accepted:
-        return dialog.selected, dialog.output_folder
-    return None
 
 # ---------- 输出目录记忆 ----------
 
@@ -308,7 +288,6 @@ def _config_file() -> Path:
 
 
 def load_last_folder() -> str:
-    """读取上次使用的输出目录。"""
     import json
 
     path = _config_file()
@@ -322,7 +301,6 @@ def load_last_folder() -> str:
 
 
 def save_last_folder(folder: str) -> None:
-    """记住输出目录，下次开窗默认选中。"""
     import json
 
     if not folder:
@@ -341,3 +319,15 @@ def save_last_folder(folder: str) -> None:
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     except OSError:
         pass
+
+
+def pick_files(
+    tree: FileTree,
+    *,
+    default_folder: str = "",
+) -> tuple[list[RemoteFile], str] | None:
+    app = QApplication.instance() or QApplication(sys.argv)
+    dialog = FilePickerDialog(tree, default_folder=default_folder)
+    if dialog.exec() == QDialog.DialogCode.Accepted:
+        return dialog.selected, dialog.output_folder
+    return None

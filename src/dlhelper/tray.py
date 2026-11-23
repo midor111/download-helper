@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QMenu,
     QSystemTrayIcon,
+    QWidget,
 )
 
 from . import extract as ex
@@ -68,6 +69,58 @@ def make_icon(color: str = "#2d7ff9", size: int = 64) -> QIcon:
     return QIcon(pixmap)
 
 
+class DropTrayIcon(QSystemTrayIcon):
+    """托盘图标：在支持的平台上额外提供一个可接收拖放的隐藏窗口。
+
+    QSystemTrayIcon 本身不支持拖放（没有 setAcceptDrops），
+    所以真正的落点是它内部持有的一个 1x1 透明窗口。
+    Windows 的通知区域本来也很少把拖放事件传给托盘图标，
+    因此这只是「尽力而为」的入口；菜单里的「从图片文件识别…」始终可用。
+    """
+
+    files_dropped = Signal(list)
+
+    def __init__(self, icon: QIcon, parent: QObject | None = None) -> None:
+        super().__init__(icon, parent)
+        self._drop_target = _DropTarget(self)
+
+    def drop_files(self, paths: list) -> None:
+        """供拖放窗口或其他入口调用。"""
+        if paths:
+            self.files_dropped.emit(paths)
+
+
+class _DropTarget(QWidget):
+    """1x1 的透明窗口，只用来接收拖放。"""
+
+    def __init__(self, owner: "DropTrayIcon") -> None:
+        super().__init__(None)
+        self._owner = owner
+        self.setAcceptDrops(True)
+        self.setWindowFlags(
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.resize(1, 1)
+        # 不主动显示，仅作为落点存在
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            self._owner.drop_files(paths)
+            event.acceptProposedAction()
+
+
 class TrayApp(QObject):
     """托盘应用。业务动作通过信号回到主线程，保证线程安全。"""
 
@@ -85,8 +138,9 @@ class TrayApp(QObject):
         self.app.setQuitOnLastWindowClosed(False)
 
         self.icon = make_icon()
-        self.tray = QSystemTrayIcon(self.icon, self)
+        self.tray = DropTrayIcon(self.icon, self)
         self.tray.setToolTip("Download Helper — 复制夸克链接即可")
+        self.tray.files_dropped.connect(self._on_files_dropped)
         self._build_menu()
         self.tray.show()
 
@@ -218,6 +272,31 @@ class TrayApp(QObject):
         if path:
             self.handle_image(path)
 
+    def _on_files_dropped(self, paths: list) -> None:
+        """处理拖到托盘上的文件：图片走 OCR，文本文件读内容找链接，链接文件直接当链接。"""
+        for raw in paths:
+            path = Path(str(raw))
+            if not path.exists():
+                continue
+            suffix = path.suffix.lower()
+            if suffix in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
+                self.handle_image(str(path))
+                continue
+            if suffix in {".txt", ".md", ".url", ".html", ".htm", ""}:
+                try:
+                    text = path.read_text(encoding="utf-8", errors="ignore")
+                except OSError as exc:
+                    self.notify("读取失败", f"{path.name}: {exc}")
+                    continue
+                result = ex.extract_from_text(text, source="drag")
+                if result.ok:
+                    for ref in result.items:
+                        self._dispatch(ref)
+                else:
+                    self.notify("没有找到链接", f"{path.name}：{result.reason}")
+                continue
+            self.notify("不支持的文件", f"{path.name}（支持图片与文本）")
+
     def handle_image(self, path: str) -> None:
         self.notify("正在识别图片…", Path(path).name)
         result = ex.extract_from_image(path)
@@ -241,33 +320,3 @@ class TrayApp(QObject):
     def run(self) -> int:
         self.notify("Download Helper 已启动", "复制夸克分享链接即可自动处理")
         return self.app.exec()
-
-
-# ---------- 拖图支持 ----------
-
-class DropTrayIcon(QSystemTrayIcon):
-    """接受文件拖放的托盘图标。
-
-    Qt 的托盘图标在部分平台上不支持 drop 事件，因此这里只是尽力而为：
-    若平台不支持，用户仍可用菜单里的「从图片文件识别」。
-    """
-
-    files_dropped = Signal(list)
-
-    def __init__(self, icon: QIcon, parent: QObject | None = None) -> None:
-        super().__init__(icon, parent)
-        self.setAcceptDrops(True)
-
-    def dragEnterEvent(self, event) -> None:  # noqa: N802
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-
-    def dropEvent(self, event) -> None:  # noqa: N802
-        paths = [
-            url.toLocalFile()
-            for url in event.mimeData().urls()
-            if url.isLocalFile()
-        ]
-        if paths:
-            self.files_dropped.emit(paths)
-            event.acceptProposedAction()
