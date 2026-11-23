@@ -147,19 +147,51 @@ class Downloader:
     # ---------- 提交 ----------
 
     def _already_done(self, job: Job) -> bool:
-        """账本里已成功完成过，就不重复下载。"""
+        """判断是否应跳过下载。
+
+        两种情形都跳过：
+        1. 账本记为 done，且文件仍在磁盘上 —— 正常的下过且没删
+        2. 账本停在 submitted（程序中途退出/崩溃），但文件已完整落盘
+           —— 否则会把已经下好的几个 G 重新下一遍
+        """
         record = self.ledger.get(self.client.share_key, job.key)
         if not record:
             return False
-        if record.get("status") != "done":
+
+        status = record.get("status")
+        if status not in ("done", "submitted"):
             return False
+
         target = self.folder or Path(record.get("folder") or "")
         name = record.get("name") or job.file.name
-        if target and name:
-            candidate = target / name
-            if candidate.exists() and candidate.stat().st_size > 0:
-                return True
-        return False
+        if not (target and name):
+            return False
+
+        candidate = target / name
+        if not candidate.exists():
+            return False
+        try:
+            size = candidate.stat().st_size
+        except OSError:
+            return False
+
+        if status == "done":
+            return size > 0
+
+        # status == "submitted"：只在大小与声明一致时才算完成，
+        # 避免把下载到一半的残文件当成已下好。
+        expected = job.file.size or int(record.get("size") or 0)
+        if expected and size != expected:
+            return False
+        if size == 0:
+            return False
+
+        # 顺带把账本补成 done，下次直接命中
+        self.ledger.put(
+            self.client.share_key, job.key,
+            {"status": "done", "name": name, "recovered": True},
+        )
+        return True
 
     def _submit(self, job: Job) -> None:
         """取直链并提交给下载器。"""

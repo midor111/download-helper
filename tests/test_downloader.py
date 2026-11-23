@@ -235,3 +235,86 @@ class TestStaleLinkRecovery:
 
         job3 = Job(file=make_file(), link_ttl=0)          # 未知 -> 按 6 小时估
         assert dl._stale_after(job3) == pytest.approx(6 * 3600 * 0.7)
+
+class TestRecoverAfterInterrupt:
+    """回归：程序在下载中途退出后，不应把已下好的文件重新下一遍。
+
+    真实场景：账本停在 submitted，但文件其实已经完整落盘
+    （用户退出、关机、崩溃都会这样）。旧逻辑只认 status == "done"，
+    于是几个 G 的分卷会被白白重下。
+    """
+
+    def _setup(self, tmp_path, status: str, disk_size: int, declared: int):
+        from dlhelper.downloader import Ledger
+
+        f = tmp_path / "a.bin"
+        f.write_bytes(b"x" * disk_size)
+        led = Ledger(tmp_path / "l.json")
+        led.put("share1", "f1", {
+            "name": "a.bin",
+            "status": status,
+            "folder": str(tmp_path),
+            "size": declared,
+        })
+        return f
+
+    def test_submitted_with_complete_file_is_skipped(self, tmp_path):
+        from dlhelper.downloader import Downloader
+        from dlhelper.models import RemoteFile
+
+        self._setup(tmp_path, "submitted", disk_size=100, declared=100)
+        ghd = FakeGhd([ST_COMPLETED])
+        dl = Downloader(
+            FakeClient(), ghd=ghd, folder=tmp_path,
+            ledger_path=tmp_path / "l.json", poll_interval=0.01,
+        )
+        jobs = dl.run([RemoteFile(fid="f1", name="a.bin", size=100)])
+        assert jobs[0].status == "skipped", "已完整落盘的应跳过"
+        assert ghd.added == [], "不应重新提交下载"
+
+    def test_submitted_with_partial_file_is_redownloaded(self, tmp_path):
+        """文件大小与声明不符（下到一半）时必须重下。"""
+        from dlhelper.downloader import Downloader
+        from dlhelper.models import RemoteFile
+
+        self._setup(tmp_path, "submitted", disk_size=40, declared=100)
+        ghd = FakeGhd([ST_COMPLETED])
+        dl = Downloader(
+            FakeClient(), ghd=ghd, folder=tmp_path,
+            ledger_path=tmp_path / "l.json", poll_interval=0.01,
+        )
+        jobs = dl.run([RemoteFile(fid="f1", name="a.bin", size=100)])
+        assert jobs[0].status == "done"
+        assert len(ghd.added) == 1, "残文件应该重新下载"
+
+    def test_submitted_recovery_marks_ledger_done(self, tmp_path):
+        """恢复后应把账本补成 done，下次直接命中。"""
+        import json
+
+        from dlhelper.downloader import Downloader
+        from dlhelper.models import RemoteFile
+
+        self._setup(tmp_path, "submitted", disk_size=100, declared=100)
+        dl = Downloader(
+            FakeClient(), ghd=FakeGhd([ST_COMPLETED]), folder=tmp_path,
+            ledger_path=tmp_path / "l.json", poll_interval=0.01,
+        )
+        dl.run([RemoteFile(fid="f1", name="a.bin", size=100)])
+
+        raw = json.loads((tmp_path / "l.json").read_text(encoding="utf-8"))
+        assert raw["share1:f1"]["status"] == "done"
+        assert raw["share1:f1"].get("recovered") is True
+
+    def test_failed_status_is_not_skipped(self, tmp_path):
+        """明确失败过的记录不该被当成已完成。"""
+        from dlhelper.downloader import Downloader
+        from dlhelper.models import RemoteFile
+
+        self._setup(tmp_path, "failed", disk_size=100, declared=100)
+        ghd = FakeGhd([ST_COMPLETED])
+        dl = Downloader(
+            FakeClient(), ghd=ghd, folder=tmp_path,
+            ledger_path=tmp_path / "l.json", poll_interval=0.01,
+        )
+        dl.run([RemoteFile(fid="f1", name="a.bin", size=100)])
+        assert len(ghd.added) == 1, "失败的记录应重试"
