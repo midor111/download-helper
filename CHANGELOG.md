@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.1
+
+发布流程改为 tag 触发自动构建，并修掉一个会让 CI 与打包都失败的隐患。
+
+### 修复
+
+- **`dlhelper.spec` 从未入库**：`.gitignore` 的 `*.spec` 把它当 PyInstaller
+  临时产物忽略了。后果是 clone 之后**无法打包**，release workflow 也会
+  `FileNotFoundError`。现在用 `!dlhelper.spec` 放行。
+  这个问题第一次跑 release workflow 就被门禁拦住了，没有把坏包发出去。
+- **图标测试依赖工作目录**：`tests/test_icon.py` 用的是相对路径，
+  从别的目录跑 pytest 会 FileNotFoundError。改为按 `__file__` 定位仓库根。
+
+### 新增
+
+- **`.github/workflows/release.yml`**：push `v*` tag 自动构建并发布。
+  门禁解析 pytest 输出（Qt 在 offscreen 下退出码不可靠）；
+  构建后校验两个 exe 都在、图标进包、CLI 能 `--help`，再压缩上传。
+  手动 `workflow_dispatch` 只跑构建留 artifact，不会覆盖已有 release。
+
 ## 0.2.0
 
 修复托盘下载从未真正生效的问题，并补上应用图标。
