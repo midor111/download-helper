@@ -14,6 +14,8 @@ import json
 import sys
 from collections import Counter
 
+from typing import Callable
+
 from .errors import QuarkError
 from .models import FileTree, human_size
 from .quark import QuarkClient
@@ -315,8 +317,17 @@ def cmd_tray(args: argparse.Namespace) -> int:
     return app.run()
 
 
-def _handle_share_interactive(ref: object, args: argparse.Namespace) -> None:
-    """对一个分享执行：解析 → 勾选 → 下载。全程不用模态框。"""
+def _handle_share_interactive(
+    ref: object,
+    args: argparse.Namespace,
+    *,
+    on_folder_chosen: "Callable[[str], None] | None" = None,
+) -> None:
+    """对一个分享执行：解析 → 勾选 → 下载。全程不用模态框。
+
+    on_folder_chosen: 用户在勾选窗口里改了输出目录时回调，
+    供托盘持久化并用于下一次。
+    """
     from .downloader import Downloader
     from .ghd import download_folder as ghd_download_folder
 
@@ -338,6 +349,11 @@ def _handle_share_interactive(ref: object, args: argparse.Namespace) -> None:
     if files is None:
         print("已取消")
         return
+    if on_folder_chosen and folder:
+        try:
+            on_folder_chosen(folder)
+        except Exception:
+            pass
 
     def on_event(event: str, job: object) -> None:
         icon = {

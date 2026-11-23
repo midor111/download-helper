@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from . import extract as ex
 from .extract import ShareRef
 from .models import human_size
+from .picker import load_last_folder, save_last_folder
 
 # 剪贴板轮询间隔：太快浪费 CPU，太慢手感差
 CLIPBOARD_INTERVAL_MS = 900
@@ -130,7 +131,9 @@ class TrayApp(QObject):
     def __init__(self, *, auto_clipboard: bool = True, folder: str = "") -> None:
         super().__init__()
         self.auto_clipboard = auto_clipboard
-        self.folder = folder
+        # 用户在勾选窗口里改过的目录要能延续到下一次，
+        # 否则「记住输出目录」只是单次生效的假功能。
+        self.folder = load_last_folder() or folder
         self._last_text = ""
         self._recent: dict[str, float] = {}
 
@@ -153,6 +156,11 @@ class TrayApp(QObject):
 
         # 记住当前剪贴板，避免启动时把旧内容当新输入
         self._last_text = self._clipboard_text()
+
+        # 后台执行器由外部注入（tray_main 会设置）；退出时要确保被关闭，
+        # 否则非守护线程会让进程挂住不退。
+        self.runner = None
+        self.app.aboutToQuit.connect(self._on_quit)
 
     # ---------- 菜单 ----------
 
@@ -190,7 +198,7 @@ class TrayApp(QObject):
 
         menu.addSeparator()
         act_quit = QAction("退出", menu)
-        act_quit.triggered.connect(self.app.quit)
+        act_quit.triggered.connect(self.quit)
         menu.addAction(act_quit)
 
         self.tray.setContextMenu(menu)
@@ -308,6 +316,27 @@ class TrayApp(QObject):
 
     # ---------- 其他 ----------
 
+    def _on_quit(self) -> None:
+        """退出清理：停定时器、关线程池，避免进程残留。"""
+        try:
+            self.timer.stop()
+        except Exception:
+            pass
+        runner = getattr(self, "runner", None)
+        if runner is not None:
+            try:
+                runner.shutdown(wait=False)
+            except Exception:
+                pass
+        for recent in (self._recent,):
+            recent.clear()
+
+    def sync_folder(self, folder: str) -> None:
+        """勾选窗口可能改了输出目录，这里同步回托盘并持久化。"""
+        if folder and folder != self.folder:
+            self.folder = folder
+            save_last_folder(folder)
+
     def _open_folder(self) -> None:
         from PySide6.QtGui import QDesktopServices
         from PySide6.QtCore import QUrl
@@ -316,6 +345,12 @@ class TrayApp(QObject):
 
         target = self.folder or download_folder() or str(Path.home() / "Downloads")
         QDesktopServices.openUrl(QUrl.fromLocalFile(target))
+
+    def quit(self) -> None:
+        """有序退出：先清理再结束事件循环。"""
+        self._on_quit()
+        self.tray.hide()
+        self.app.quit()
 
     def run(self) -> int:
         self.notify("Download Helper 已启动", "复制夸克分享链接即可自动处理")

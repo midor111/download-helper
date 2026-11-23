@@ -1,7 +1,9 @@
 """托盘版入口：双击即启动，不显示控制台。
 
-与 dl-helper tray 等价，但打包成无控制台的 exe，
-避免每次使用都弹一个黑窗口。
+关键点：
+- 耗时处理（解析 + 推送下载 + 轮询）必须放后台线程，
+  否则 UI 会卡死数小时（详见 dlhelper/task_runner.py 的说明）。
+- 无控制台时把日志写到 ~/.dlhelper/tray.log，便于排查。
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ from pathlib import Path
 
 
 def _log(message: str) -> None:
-    """无控制台时把日志写到本地文件，便于排查。"""
+    """无控制台时把日志写到本地文件。"""
     try:
         base = Path.home() / ".dlhelper"
         base.mkdir(parents=True, exist_ok=True)
@@ -27,39 +29,61 @@ def main() -> int:
     try:
         from dlhelper.ghd import download_folder
         from dlhelper.tray import TrayApp
+        from dlhelper.task_runner import TaskRunner
     except Exception as exc:  # noqa: BLE001
         _log(f"导入失败: {exc}")
         return 1
 
     try:
-        app = TrayApp(auto_clipboard=True, folder=download_folder())
+        output_folder = download_folder("")
+        app = TrayApp(auto_clipboard=True, folder=output_folder)
+
+        # 后台执行器：保证 UI 永不因为下载而卡住
+        runner = TaskRunner(max_workers=2, parent=app)
+
+        runner.started.connect(lambda name: _log(f"任务开始: {name}"))
+        runner.finished.connect(lambda name: _log(f"任务完成: {name}"))
+        runner.failed.connect(
+            lambda name, err: (_log(f"任务失败 {name}: {err}"), app.notify("处理失败", err[:120]))
+        )
 
         def on_share(ref: object) -> None:
             _log(f"检测到分享: {ref}")
             from dlhelper.cli import _handle_share_interactive
 
-            class _Args:
-                folder = ""
-                ledger = ".dlhelper/ledger.json"
-                retries = 2
-                interval = 3.0
-                dry_run = False
-                cli = False
-                gui = True
-                no_wait = False
+            def work() -> None:
+                # 构造与命令行一致的参数对象。folder 用托盘当前的输出目录，
+                # 否则用户在界面里改过的目录会被丢掉。
+                args = _TrayArgs(folder=app.folder or output_folder)
+                _handle_share_interactive(
+                    ref, args, on_folder_chosen=lambda f: app.sync_folder(f)
+                )
 
-            try:
-                _handle_share_interactive(ref, _Args())
-            except Exception as exc:  # noqa: BLE001
-                _log(f"处理失败: {exc}")
-                app.notify("处理失败", str(exc)[:120])
+            runner.submit(f"处理 {ref}", work)
 
         app.share_detected.connect(on_share)
-        _log("托盘启动")
+        app.runner = runner  # 持有引用，避免被回收
+
+        _log(f"托盘启动，输出目录: {output_folder or '(下载器默认)'}")
         return app.run()
     except Exception as exc:  # noqa: BLE001
         _log(f"启动失败: {exc}")
         return 1
+
+
+class _TrayArgs:
+    """托盘模式下传给 _handle_share_interactive 的参数。"""
+
+    def __init__(self, *, folder: str = "") -> None:
+        self.folder = folder
+        self.ledger = ".dlhelper/ledger.json"
+        self.retries = 2
+        self.interval = 3.0
+        self.dry_run = False
+        self.cli = False
+        self.gui = True
+        self.no_wait = False
+        self.pwd = ""
 
 
 if __name__ == "__main__":

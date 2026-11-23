@@ -430,3 +430,73 @@ CI：Windows runner 上跑 pytest（Python 3.12 / 3.13）
 结论：<https://github.com/midor111/download-helper> 设为 **private**。
 理由：按用户要求。代码本身不包含任何凭据或令牌（`~/.dlhelper/` 与 `.venv` 均在忽略列表），
 私有化只是使用者的选择，不影响仓库内容的完整性。
+
+---
+
+## 十三、第二轮优化（线程模型与资源管理）
+
+第二轮集中处理「界面好看了但用得难受」的问题。以下每个问题都有实测证据。
+
+### 缺陷 7：托盘收到分享后会卡死界面
+
+现象：托盘的 `share_detected` 直接调用 `_handle_share_interactive`，
+而该函数内部 `Downloader.run` 会轮询下载任务**直到结束**（大文件可达数小时）。
+
+实测方式：在主线程里 sleep 2 秒，同时观察 100ms 定时器的触发次数
+（`tools/verify/check_tray_blocking.py`）：
+
+```
+阻塞时长: 2.00s
+期间定时器触发次数: 1      ← 正常应约 20 次
+❌ 确认：主线程被完全阻塞
+```
+
+修复：新增 `task_runner.TaskRunner`，用线程池执行耗时工作，
+结果通过 Qt 信号回主线程。托盘入口改为 `runner.submit(...)`。
+
+回归测试 `TestTaskRunnerDoesNotBlock::test_ui_stays_responsive_during_long_task`
+在 0.9 秒内统计定时器触发次数，必须 > 3。
+用 `tools/verify/prove_ui_blocking.py` 注入「同步执行」后验证：5 failed，恢复后 6 passed。
+
+### 缺陷 8：退出时后台线程残留
+
+现象：退出菜单只调 `app.quit()`，线程池未关闭，非守护线程会让进程挂住。
+
+修复：`TrayApp._on_quit()` 停定时器、关线程池、清去重缓存；
+退出菜单改为调用 `self.quit()`（先清理再结束事件循环）；
+同时挂接 `app.aboutToQuit` 兜底。
+
+### 缺陷 9：输出目录「记住」只是单次生效
+
+现象：`TrayApp.folder` 只在构造时赋值，用户在勾选窗口里改了目录，
+下一次处理仍然用旧目录。
+
+修复：
+- 构造时优先读 `load_last_folder()`，其次才是调用方默认值
+- `_handle_share_interactive` 增加 `on_folder_chosen` 回调
+- 托盘提供 `sync_folder()` 同步并持久化
+
+优先级已验证（`tools/verify/check_folder_priority.py`）：
+用户上次选的 > 调用方传入的默认值。
+
+### 缺陷 10：测试污染真实配置
+
+现象：`test_sync_folder` 把临时路径写进了用户真实的 `~/.dlhelper/ui.json`，
+导致后续测试互相干扰，也会改掉用户的实际设置。
+
+修复：配置路径支持 `DLHELPER_HOME` 环境变量覆盖，
+测试统一指向临时目录。验证：跑完整套件后真实配置文件不存在。
+
+### 缺陷 11：打包配置缺新模块
+
+`dlhelper.spec` 的 hiddenimports 在新增 `task_runner` / `theme` / `file_row`
+后没有同步，打出的 exe 会缺这些模块。已补齐。
+
+### 第二轮验收
+| 项 | 结果 |
+|---|---|
+| 单元测试 | 146 项通过 |
+| UI 阻塞证明 | 注入后 5 failed / 恢复后 6 passed |
+| 真实托盘启动 | 未崩溃，菜单 5 项，链接识别与拖放正常 |
+| 真实配置污染 | 跑完套件后不存在 |
+| 打包 | 重新构建成功 |

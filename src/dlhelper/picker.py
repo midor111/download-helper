@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -282,7 +283,12 @@ class FilePickerDialog(QDialog):
 # ---------- 输出目录记忆 ----------
 
 def _config_file() -> Path:
-    base = Path.home() / ".dlhelper"
+    """界面配置路径。
+
+    支持环境变量覆盖，测试时指向临时目录，避免污染真实配置。
+    """
+    override = os.environ.get("DLHELPER_HOME")
+    base = Path(override) if override else Path.home() / ".dlhelper"
     base.mkdir(parents=True, exist_ok=True)
     return base / "ui.json"
 

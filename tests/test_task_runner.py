@@ -1,0 +1,221 @@
+"""后台执行器测试：确保耗时工作不会阻塞 UI 线程。
+
+背景：托盘的 share_detected 曾在主线程里跑 _handle_share_interactive，
+而它会轮询下载任务直到结束（可能几小时）。实测 2 秒阻塞期间，
+100ms 定时器只触发 1 次（正常约 20 次），界面完全卡死。
+"""
+
+from __future__ import annotations
+
+import os
+import time
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+# 隔离界面配置：避免测试写入用户真实的 ~/.dlhelper/ui.json
+import tempfile  # noqa: E402
+
+os.environ.setdefault("DLHELPER_HOME", tempfile.mkdtemp(prefix="dlhelper_test_"))
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from dlhelper.task_runner import TaskRunner  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+def pump(app, seconds: float, tick_store: list) -> int:
+    """在 seconds 内持续处理事件，返回定时器触发次数。"""
+    timer = QTimer()
+    timer.setInterval(50)
+    timer.timeout.connect(lambda: tick_store.append(time.time()))
+    timer.start()
+    end = time.time() + seconds
+    while time.time() < end:
+        app.processEvents()
+        time.sleep(0.01)
+    timer.stop()
+    return len(tick_store)
+
+
+class TestTaskRunnerDoesNotBlock:
+    def test_ui_stays_responsive_during_long_task(self, app):
+        """核心回归：后台任务运行期间 UI 定时器必须持续触发。"""
+        runner = TaskRunner(max_workers=1)
+        finished = []
+
+        def slow_work() -> None:
+            time.sleep(1.0)
+
+        runner.finished.connect(lambda name: finished.append(name))
+        runner.submit("slow", slow_work)
+
+        ticks: list = []
+        count = pump(app, 0.9, ticks)
+
+        # 0.9 秒 / 50ms ≈ 18 次；即使有调度抖动也应远多于 3 次
+        assert count > 3, f"UI 被阻塞了：定时器只触发 {count} 次"
+        runner.shutdown()
+
+    def test_task_actually_runs(self, app):
+        runner = TaskRunner(max_workers=1)
+        done = []
+
+        runner.finished.connect(lambda name: done.append(name))
+        runner.submit("quick", lambda: None)
+
+        pump(app, 0.4, [])
+        assert done == ["quick"]
+        runner.shutdown()
+
+    def test_failure_is_reported_not_swallowed(self, app):
+        runner = TaskRunner(max_workers=1)
+        results = []
+        runner.failed.connect(lambda name, err: results.append((name, err)))
+
+        def boom() -> None:
+            raise ValueError("故意失败")
+
+        runner.submit("bad", boom)
+        pump(app, 0.4, [])
+
+        assert len(results) == 1
+        name, err = results[0]
+        assert name == "bad"
+        assert "故意失败" in err
+        runner.shutdown()
+
+    def test_busy_flag_reflects_state(self, app):
+        runner = TaskRunner(max_workers=1)
+        assert not runner.busy
+        runner.submit("s", lambda: time.sleep(0.3))
+        assert runner.busy
+        pump(app, 0.6, [])
+        assert not runner.busy
+        runner.shutdown()
+
+    def test_submit_after_shutdown_is_safe(self, app):
+        runner = TaskRunner(max_workers=1)
+        runner.shutdown()
+        runner.submit("late", lambda: None)   # 不应抛异常
+
+    def test_multiple_tasks_all_complete(self, app):
+        runner = TaskRunner(max_workers=2)
+        done = []
+        runner.finished.connect(lambda name: done.append(name))
+        for i in range(3):
+            runner.submit(f"t{i}", lambda: time.sleep(0.05))
+        pump(app, 1.0, [])
+        assert sorted(done) == ["t0", "t1", "t2"]
+        runner.shutdown()
+
+
+class TestTrayUsesRunner:
+    """回归：托盘入口必须通过 TaskRunner 调度，而不是同步调用。"""
+
+    def test_tray_main_uses_background_runner(self):
+        from pathlib import Path
+
+        source = Path("tray_main.py").read_text(encoding="utf-8")
+        assert "TaskRunner" in source, "托盘入口必须使用后台执行器"
+        assert "runner.submit(" in source, "耗时的分享处理必须提交到后台"
+
+    def test_expensive_call_is_wrapped_in_work(self):
+        """耗时调用必须出现在 work() 内部，且 work 被 submit 到后台。"""
+        from pathlib import Path
+
+        source = Path("tray_main.py").read_text(encoding="utf-8")
+
+        assert "def work() -> None:" in source, "缺少后台工作函数"
+        assert "runner.submit(" in source, "后台工作必须提交给执行器"
+
+        # _handle_share_interactive 必须定义在 work() 里，而不是直接在 on_share 里裸调
+        work_start = source.index("def work() -> None:")
+        submit_pos = source.index("runner.submit(", work_start)
+        submitted = source[work_start:submit_pos]
+        assert "_handle_share_interactive(" in submitted, (
+            "耗时的处理函数必须包在 work() 内，由 runner.submit 提交到后台"
+        )
+
+    def test_signal_handler_does_not_call_handler_directly(self):
+        """on_share 自身不应直接调用 _handle_share_interactive（那样会阻塞 UI）。"""
+        from pathlib import Path
+
+        source = Path("tray_main.py").read_text(encoding="utf-8")
+        start = source.index("def on_share")
+        work_start = source.index("def work() -> None:", start)
+        # on_share 开头到 work 定义之间，只有日志和参数构造
+        preamble = source[start:work_start]
+        assert "_handle_share_interactive(" not in preamble
+
+class TestQuitCleanup:
+    """回归：退出时只调 app.quit() 会让后台线程池残留，进程挂住不退。"""
+
+    def test_quit_stops_timer_and_runner(self, app):
+        from dlhelper.task_runner import TaskRunner
+        from dlhelper.tray import TrayApp
+
+        tray = TrayApp(auto_clipboard=True)
+        runner = TaskRunner(max_workers=1)
+        tray.runner = runner
+
+        assert tray.timer.isActive()
+        tray._on_quit()
+        assert not tray.timer.isActive(), "退出后不应继续监听剪贴板"
+
+    def test_quit_clears_dedupe_cache(self, app):
+        from dlhelper.tray import TrayApp
+
+        tray = TrayApp(auto_clipboard=False)
+        tray._recent["k:v"] = 1.0
+        tray._on_quit()
+        assert tray._recent == {}
+
+    def test_quit_is_idempotent(self, app):
+        """重复退出不应抛异常。"""
+        from dlhelper.tray import TrayApp
+
+        tray = TrayApp(auto_clipboard=False)
+        tray._on_quit()
+        tray._on_quit()
+
+    def test_shutdown_twice_is_safe(self):
+        from dlhelper.task_runner import TaskRunner
+
+        runner = TaskRunner(max_workers=1)
+        runner.shutdown()
+        runner.shutdown()
+
+
+class TestFolderPersistence:
+    """回归：勾选窗口里改的目录要能延续到下次。"""
+
+    def test_sync_folder_updates_and_persists(self, app, tmp_path):
+        from dlhelper.tray import TrayApp
+
+        target = str(tmp_path / "chosen")
+        tray = TrayApp(auto_clipboard=False, folder="")
+        tray.sync_folder(target)
+
+        assert tray.folder == target
+        # 持久化后，新的 TrayApp 应该直接沿用这个目录
+        again = TrayApp(auto_clipboard=False, folder="ignored")
+        assert again.folder == target
+
+    def test_sync_folder_ignores_empty(self, app, tmp_path):
+        from dlhelper.tray import TrayApp
+
+        # 先固定一个已知目录，排除真实环境残留配置的干扰
+        TrayApp(auto_clipboard=False).sync_folder(str(tmp_path / "orig"))
+        tray = TrayApp(auto_clipboard=False, folder="")
+        before = tray.folder
+        tray.sync_folder("")
+        assert tray.folder == before
