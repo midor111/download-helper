@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+wheels/
+*.spec
+
+# 虚拟环境
+.venv/
+.venv*/
+
+# 研究用的外部源码克隆与临时产物（不入库）
+_research/
+.dlhelper/
+*.log
+
+# 打包产物
+/bin/exe/
+/release/
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Typora 本地图片路径（文档里引用的截图不入库）
+*.png
+!docs/images/*.png

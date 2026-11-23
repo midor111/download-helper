@@ -1,0 +1,180 @@
+"""输入解析：从任意文本或图片里提取夸克分享链接与提取码。
+
+支持的输入形态（都是实测见过的真实格式）：
+    我用夸克网盘给你分享了「夸克网盘使用指南.pdf」，点击链接或复制整段内容，
+    打开「夸克APP」即可获取。 /~c9033cURCn~:/ 链接：https://pan.quark.cn/s/e7e9d4847ff7
+    https://pan.quark.cn/s/abc123 提取码：abcd
+    https://pan.quark.cn/s/abc123?pwd=abcd
+    纯 key：e7e9d4847ff7（仅在明确要求时使用）
+
+设计取舍：
+- 只认 pan.quark.cn/s/<key>，不猜其他网盘，避免误判。
+- 提取码必须邻近链接（同一行或紧邻的上下文），否则可能抓到无关数字。
+- 图片走 OCR，OCR 失败不抛异常，返回空结果并给出原因。
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+# 夸克分享链接：key 是字母数字，长度通常 8~16
+SHARE_PATTERN = re.compile(r"pan\.quark\.cn/s/([A-Za-z0-9]{6,32})", re.IGNORECASE)
+
+# 提取码写法多样：提取码:abcd / 提取码 abcd / 密码：abcd / ?pwd=abcd / 码:abcd
+PWD_PATTERNS = (
+    re.compile(r"[?&]pwd=([A-Za-z0-9]{1,8})", re.IGNORECASE),
+    re.compile(r"(?:提取码|提取碼|密码|密碼|访问码|存取代码)\s*[:：=]?\s*([A-Za-z0-9]{1,8})"),
+    re.compile(r"(?:pwd|code|passcode)\s*[:：=]\s*([A-Za-z0-9]{1,8})", re.IGNORECASE),
+)
+
+
+@dataclass(slots=True)
+class ShareRef:
+    """一个解析出的分享引用。"""
+
+    key: str
+    password: str = ""
+    source: str = "text"      # text / image / clipboard / drag
+
+    @property
+    def url(self) -> str:
+        return f"https://pan.quark.cn/s/{self.key}"
+
+    def __str__(self) -> str:
+        return self.url + (f"  码:{self.password}" if self.password else "")
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, ShareRef)
+            and other.key == self.key
+            and other.password == self.password
+        )
+
+    def __hash__(self) -> int:
+        return hash((self.key, self.password))
+
+
+@dataclass(slots=True)
+class ExtractResult:
+    """一次提取的完整结果，便于 UI 展示原因。"""
+
+    items: list[ShareRef] = field(default_factory=list)
+    reason: str = ""
+    raw_text: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.items)
+
+
+def _find_password(text: str, start: int, end: int) -> str:
+    """在链接附近找提取码。
+
+    先看链接自身的 query，再看链接前后的有限窗口，避免抓到全文无关数字。
+    """
+    def plausible(candidate: str) -> bool:
+        """提取码通常 4 位左右；纯数字超过 4 位多半是年份/分辨率/计数。"""
+        if not candidate:
+            return False
+        if candidate.isdigit() and len(candidate) > 4:
+            return False
+        return 1 <= len(candidate) <= 8
+
+    # 1) 链接自带的 ?pwd= 最可信
+    link_query = text[start:end]
+    for pattern in PWD_PATTERNS[:1]:
+        match = pattern.search(link_query)
+        if match and plausible(match.group(1)):
+            return match.group(1)
+
+    # 2) 链接后 64 字符（最常见：「链接：xxx 提取码：abcd」）
+    tail = text[end : min(len(text), end + 64)]
+    for pattern in PWD_PATTERNS[1:]:
+        match = pattern.search(tail)
+        if match and plausible(match.group(1)):
+            return match.group(1)
+
+    # 3) 链接前 48 字符（「提取码 abcd 链接：xxx」的写法）
+    window_start = max(0, start - 48)
+    head = text[window_start:start]
+    for pattern in PWD_PATTERNS[1:]:
+        match = pattern.search(head)
+        if match and plausible(match.group(1)):
+            return match.group(1)
+
+    return ""
+
+
+def extract_from_text(text: str, *, source: str = "text") -> ExtractResult:
+    """从文本里提取所有分享引用。"""
+    if not text or not text.strip():
+        return ExtractResult(reason="输入为空")
+
+    items: list[ShareRef] = []
+    seen: set[tuple[str, str]] = set()
+
+    for match in SHARE_PATTERN.finditer(text):
+        key = match.group(1)
+        password = _find_password(text, match.start(), match.end())
+        ref = ShareRef(key=key, password=password, source=source)
+        marker = (ref.key, ref.password)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        items.append(ref)
+
+    if not items:
+        return ExtractResult(
+            reason="没有找到夸克分享链接（应形如 https://pan.quark.cn/s/xxxx）",
+            raw_text=text[:200],
+        )
+    return ExtractResult(items=items, raw_text=text[:200])
+
+
+def extract_from_image(path: str, *, source: str = "image") -> ExtractResult:
+    """从图片里 OCR 出链接。OCR 不可用时返回明确原因，不抛异常。"""
+    try:
+        from .ocr import ocr_image_text
+    except ImportError as exc:
+        return ExtractResult(reason=f"OCR 模块不可用：{exc}")
+
+    try:
+        text = ocr_image_text(path)
+    except Exception as exc:  # noqa: BLE001
+        return ExtractResult(reason=f"OCR 识别失败：{exc}")
+
+    if not text or not text.strip():
+        return ExtractResult(reason="图片里没有识别到文字")
+
+    result = extract_from_text(text, source=source)
+    if not result.ok:
+        result.reason = f"图片识别到文字，但其中没有夸克分享链接。识别内容：{text[:120]}"
+    return result
+
+
+def extract_from_clipboard() -> ExtractResult:
+    """从剪贴板取文本或图片。"""
+    try:
+        from PySide6.QtGui import QGuiApplication
+    except ImportError as exc:
+        return ExtractResult(reason=f"缺少 PySide6：{exc}")
+
+    clipboard = QGuiApplication.clipboard()
+    if clipboard is None:
+        return ExtractResult(reason="无法访问剪贴板")
+
+    mime = clipboard.mimeData()
+    if mime is not None and mime.hasImage():
+        image = clipboard.image()
+        if not image.isNull():
+            from pathlib import Path
+            import tempfile
+
+            tmp = Path(tempfile.gettempdir()) / "dlhelper_clip.png"
+            if image.save(str(tmp)):
+                return extract_from_image(str(tmp), source="clipboard")
+            return ExtractResult(reason="剪贴板图片保存失败")
+
+    text = clipboard.text() or ""
+    return extract_from_text(text, source="clipboard")

@@ -1,0 +1,273 @@
+"""托盘常驻主程序：复制链接即自动开始下载。
+
+工作方式：
+1. 常驻系统托盘，监听剪贴板变化（只在内容变化时处理，避免重复触发）。
+2. 拿到链接后：解析 → 勾选 → 推送下载器 → 气泡通知。
+3. 拖图：把图片拖到托盘图标上，走 OCR 提取链接。
+4. 托盘菜单：立即粘贴解析 / 打开输出目录 / 查看队列 / 退出。
+
+设计约束（都来自实测教训）：
+- 绝不使用模态对话框：托盘程序常无人值守，模态会卡死整个进程。
+- 剪贴板监听要节流：某些应用会高频改写剪贴板。
+- 同一链接短时间内不重复处理：避免复制一次触发多次下载。
+"""
+
+from __future__ import annotations
+
+import sys
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QMenu,
+    QSystemTrayIcon,
+)
+
+from . import extract as ex
+from .extract import ShareRef
+from .models import human_size
+
+# 剪贴板轮询间隔：太快浪费 CPU，太慢手感差
+CLIPBOARD_INTERVAL_MS = 900
+# 同一链接的最小处理间隔（秒）
+DEDUPE_SECONDS = 30
+
+
+def make_icon(color: str = "#2d7ff9", size: int = 64) -> QIcon:
+    """画一个简单的托盘图标：圆角方块 + 向下箭头。"""
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setBrush(QColor(color))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawRoundedRect(2, 2, size - 4, size - 4, 14, 14)
+
+    # 向下箭头
+    painter.setBrush(QColor("white"))
+    cx = size / 2
+    painter.drawRect(int(cx - 4), 14, 8, int(size * 0.34))
+    triangle = [
+        (cx - 13, size * 0.46),
+        (cx + 13, size * 0.46),
+        (cx, size * 0.66),
+    ]
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QPolygonF
+
+    painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in triangle]))
+
+    # 底部横线（托盘/下载托盘）
+    painter.drawRect(14, int(size * 0.72), int(size - 28), 6)
+    painter.end()
+    return QIcon(pixmap)
+
+
+class TrayApp(QObject):
+    """托盘应用。业务动作通过信号回到主线程，保证线程安全。"""
+
+    share_detected = Signal(object)     # ShareRef
+    status_changed = Signal(str)
+
+    def __init__(self, *, auto_clipboard: bool = True, folder: str = "") -> None:
+        super().__init__()
+        self.auto_clipboard = auto_clipboard
+        self.folder = folder
+        self._last_text = ""
+        self._recent: dict[str, float] = {}
+
+        self.app = QApplication.instance() or QApplication(sys.argv)
+        self.app.setQuitOnLastWindowClosed(False)
+
+        self.icon = make_icon()
+        self.tray = QSystemTrayIcon(self.icon, self)
+        self.tray.setToolTip("Download Helper — 复制夸克链接即可")
+        self._build_menu()
+        self.tray.show()
+
+        # 剪贴板监听
+        self.timer = QTimer(self)
+        self.timer.setInterval(CLIPBOARD_INTERVAL_MS)
+        self.timer.timeout.connect(self._poll_clipboard)
+        if auto_clipboard:
+            self.timer.start()
+
+        # 记住当前剪贴板，避免启动时把旧内容当新输入
+        self._last_text = self._clipboard_text()
+
+    # ---------- 菜单 ----------
+
+    def _build_menu(self) -> None:
+        menu = QMenu()
+
+        act_paste = QAction("立即解析剪贴板", menu)
+        act_paste.triggered.connect(lambda: self.handle_clipboard(manual=True))
+        menu.addAction(act_paste)
+
+        act_image = QAction("从图片文件识别…", menu)
+        act_image.triggered.connect(self._pick_image)
+        menu.addAction(act_image)
+
+        menu.addSeparator()
+
+        act_folder = QAction("打开输出目录", menu)
+        act_folder.triggered.connect(self._open_folder)
+        menu.addAction(act_folder)
+
+        act_toggle = QAction("暂停剪贴板监听", menu)
+        act_toggle.setCheckable(True)
+
+        def toggle(checked: bool) -> None:
+            if checked:
+                self.timer.stop()
+                act_toggle.setText("恢复剪贴板监听")
+                self.notify("已暂停", "不会自动处理剪贴板内容")
+            else:
+                self.timer.start()
+                act_toggle.setText("暂停剪贴板监听")
+                self.notify("已恢复", "复制链接即自动处理")
+        act_toggle.toggled.connect(toggle)
+        menu.addAction(act_toggle)
+
+        menu.addSeparator()
+        act_quit = QAction("退出", menu)
+        act_quit.triggered.connect(self.app.quit)
+        menu.addAction(act_quit)
+
+        self.tray.setContextMenu(menu)
+        self.menu = menu
+
+    # ---------- 通知 ----------
+
+    def notify(self, title: str, message: str) -> None:
+        """气泡通知。失败不影响主流程。"""
+        try:
+            self.tray.showMessage(title, message, self.icon, 4000)
+        except Exception:
+            pass
+
+    # ---------- 剪贴板 ----------
+
+    def _clipboard_text(self) -> str:
+        from PySide6.QtGui import QGuiApplication
+
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is None:
+            return ""
+        try:
+            return clipboard.text() or ""
+        except Exception:
+            return ""
+
+    def _poll_clipboard(self) -> None:
+        text = self._clipboard_text()
+        if not text or text == self._last_text:
+            return
+        self._last_text = text
+        self.handle_text(text)
+
+    def handle_clipboard(self, *, manual: bool = False) -> None:
+        self._last_text = self._clipboard_text()
+        if not manual:
+            self.handle_text(self._last_text)
+            return
+
+        result = ex.extract_from_clipboard()
+        if not result.ok:
+            self.notify("没有可用链接", result.reason)
+            return
+        for ref in result.items:
+            self._dispatch(ref)
+
+    def handle_text(self, text: str) -> None:
+        result = ex.extract_from_text(text, source="clipboard")
+        if not result.ok:
+            return
+        for ref in result.items:
+            self._dispatch(ref)
+
+    # ---------- 分派 ----------
+
+    def _dispatch(self, ref: ShareRef) -> None:
+        key = f"{ref.key}:{ref.password}"
+        now = time.time()
+        last = self._recent.get(key, 0.0)
+        if now - last < DEDUPE_SECONDS:
+            return
+        self._recent[key] = now
+
+        # 清理过老的记录
+        for k in [k for k, t in self._recent.items() if now - t > DEDUPE_SECONDS * 4]:
+            self._recent.pop(k, None)
+
+        self.notify("发现分享", str(ref))
+        self.share_detected.emit(ref)
+
+    # ---------- 图片 ----------
+
+    def _pick_image(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            None, "选择包含分享链接的图片", "",
+            "图片 (*.png *.jpg *.jpeg *.webp *.bmp)",
+        )
+        if path:
+            self.handle_image(path)
+
+    def handle_image(self, path: str) -> None:
+        self.notify("正在识别图片…", Path(path).name)
+        result = ex.extract_from_image(path)
+        if not result.ok:
+            self.notify("识别失败", result.reason)
+            return
+        for ref in result.items:
+            self._dispatch(ref)
+
+    # ---------- 其他 ----------
+
+    def _open_folder(self) -> None:
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+
+        from .ghd import download_folder
+
+        target = self.folder or download_folder() or str(Path.home() / "Downloads")
+        QDesktopServices.openUrl(QUrl.fromLocalFile(target))
+
+    def run(self) -> int:
+        self.notify("Download Helper 已启动", "复制夸克分享链接即可自动处理")
+        return self.app.exec()
+
+
+# ---------- 拖图支持 ----------
+
+class DropTrayIcon(QSystemTrayIcon):
+    """接受文件拖放的托盘图标。
+
+    Qt 的托盘图标在部分平台上不支持 drop 事件，因此这里只是尽力而为：
+    若平台不支持，用户仍可用菜单里的「从图片文件识别」。
+    """
+
+    files_dropped = Signal(list)
+
+    def __init__(self, icon: QIcon, parent: QObject | None = None) -> None:
+        super().__init__(icon, parent)
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        paths = [
+            url.toLocalFile()
+            for url in event.mimeData().urls()
+            if url.isLocalFile()
+        ]
+        if paths:
+            self.files_dropped.emit(paths)
+            event.acceptProposedAction()

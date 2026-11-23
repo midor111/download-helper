@@ -1,0 +1,362 @@
+# 夸克网盘 → Ghost Downloader 自动下载助手 · 架构方案
+
+> 本文档中的每条结论都对应 `docs/decisions-download-helper.md` 中的 F 编号实测事实。
+> 目标：一个托盘常驻的 Windows 小工具，把「分享链接 → 下载完成」从 5 步手动压缩成 1 步。
+
+## 一、核心结论：不需要账号、不需要会员、不需要转存
+
+实测（F11/F17/F18/F19）：
+
+| 文件大小 | 取直链方式 | 实测结果 | 有效期 | 需要 Cookie |
+|---|---|---|---|---|
+| 任意大小 | `rich_text/preview` (fr=h5) | ✅ `dl-c-*.drive.quark.cn`，206 Range 正常 | **≈21.3 小时** | **不需要** |
+| ≤10MiB | `/file/download` 访客 | ✅ 200 | ≈4 分钟 | 需同会话 `__sdid+__pugs` |
+| >10MiB | `/file/download` 访客 | ❌ `23018 size limit` | — | — |
+
+**最终采用：一律走 `rich_text/preview`。** 它同时满足小文件与大文件、免鉴权、21 小时有效，这直接消灭了三类复杂度：
+- 不需要保存/刷新夸克登录 Cookie（不需要 `__puus` 55 分钟刷新那套）
+- 不需要判断会员档位
+- 不需要转存 → **10G 空间限制在本方案中基本不生效**
+
+> 保留「转存」作为可选的最后兜底（当 `rich_text` 对某些归档文件失效时），但这属于 v2，且默认关闭。
+
+## 二、总体架构
+
+```
+┌──────────────────────────────────────────────────────────┐
+│  tray.py  托盘图标 + 气泡通知                              │
+│    · Ctrl+V 截图 / 拖入图片 / 粘贴文本                     │
+└───────────────┬──────────────────────────────────────────┘
+                │ InputEvent(文本 | 图片)
+┌───────────────▼──────────────────────────────────────────┐
+│  extract.py  输入解析                                     │
+│    · 正则抠 pan.quark.cn/s/<key>、提取码                  │
+│    · 图片 → RapidOCR → 再走一次正则                       │
+└───────────────┬──────────────────────────────────────────┘
+                │ ShareRef(key, pwd)
+┌───────────────▼──────────────────────────────────────────┐
+│  quark.py  解析层（核心，纯 HTTP）                         │
+│    token → detail(递归+翻页) → 文件树                     │
+│    rich_text/preview(每个 fid) → dl-c 公开直链            │
+└───────────────┬──────────────────────────────────────────┘
+                │ list[RemoteFile]
+┌───────────────▼──────────────────────────────────────────┐
+│  picker  文件勾选（GUI 列表）                              │
+└───────────────┬──────────────────────────────────────────┘
+                │ list[RemoteFile] (已选)
+┌───────────────▼──────────────────────────────────────────┐
+│  ghd.py  下载器适配层                                     │
+│    probe → add → task 轮询                               │
+└───────────────┬──────────────────────────────────────────┘
+                │ taskId
+┌───────────────▼──────────────────────────────────────────┐
+│  queue.py  调度与重试                                     │
+│    · 并发槽位检查                                        │
+│    · 直链过期/失败 → 重新解析重推                          │
+└──────────────────────────────────────────────────────────┘
+```
+
+## 三、模块职责与关键实现点
+
+### 3.1 `quark.py` —— 解析层
+三个接口，全部只用 UA/Referer，不需要登录：
+
+```python
+TOKEN  = "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token"
+DETAIL = "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/detail"
+PREVIEW= "https://drive.quark.cn/1/clouddrive/share/sharepage/rich_text/preview"
+```
+
+要点（每条都有实测依据）：
+1. **递归 + 翻页**：`detail` 单层 `_size=50` 会截断（F15），必须按 `_page` 翻页；根目录常是文件夹，需按 `pdir_fid` 递归（实测 3 层）。
+2. **`rich_text` 必须用 H5 的请求头**（F13）：`Referer: https://vt.quark.cn/`、`Origin: https://vt.quark.cn`、`x-clouddrive-st: null`、`fr=h5`；用夸克 PC 的 Referer 会失败。
+3. **直链不可缓存**：21 小时有效，但落地时仍按「用时才取」处理，队列里不存 URL，只存 `(share_key, fid, fid_token)`。
+4. **提取码**：`token` 接口 body 里的 `passcode` 字段（代码已就位，待真实加密分享验证）。
+
+### 3.2 `ghd.py` —— 下载器适配层
+```python
+GHD = r"E:\Application\Downloadtools\Ghost Downloader\bin\ghd.exe"
+```
+- `probe` 校验直链可用并拿到真实文件名/大小（F14 实测能认到 3925963838）。
+- `add <url> -o <folder> --name <safe_name>` 提交任务，返回 `taskId`。
+- `task <id>` 轮询状态：`waiting / running / completed / failed`（F14）。
+- 大文件走公开直链时**不需要 `-H Cookie`**，命令更简单。
+
+### 3.3 `queue.py` —— 调度（针对实测到的排队陷阱，F16）
+```
+对每个待下文件:
+    1. 取直链（21h 有效）
+    2. ghd add → taskId
+    3. 轮询 task 状态
+         completed  → 记录成功，发气泡
+         failed     → 重新解析一次直链并重推（最多 N 次）
+         waiting 超过 X 分钟 → 检查是否槽位满，继续等（直链够久）
+```
+- **不主动暂停/终止用户已有任务**（用户明确要求）。
+- 并发槽位可在配置里设「空闲 ≥1 才推下一个」，避免把用户的下载挤满。
+- 重推是幂等的：同名文件用 `--conflict keep` 或先查 `ghd tasks` 去重。
+
+### 3.4 `extract.py` —— 输入与 OCR
+- 文本正则：`pan\.quark\.cn/s/([A-Za-z0-9]+)`，以及 `码[:：]\s*([a-zA-Z0-9]{4})` / `提取码`。
+- 图片：RapidOCR 识别 → 对识别文本再跑同一条正则（K5）。
+- 三种入口：剪贴板截图（Ctrl+V）、拖入图片、直接粘贴文本（D10）。
+
+### 3.5 `tray.py` —— 托盘与通知
+- pystray + Pillow 画图标；气泡通知开始/完成/失败（D15）。
+- 勾选窗口用 PySide6 的 `QDialog`（表格 + 复选框 + 全选/反选 + 按类型筛选）。
+
+## 四、技术栈（按你的选择）
+
+- **uv 管理环境**（已在本仓库跑通）：`uv add httpx pyside6 rapidocr-onnxruntime pystray pillow`
+- 语言：Python 3.12（`uv venv --python 3.12`）
+- HTTP：`httpx`（同步 + 连接复用）
+- GUI：PySide6；托盘：pystray（或直接用 PySide6 的 QSystemTrayIcon，少一个依赖，**推荐后者**）
+- OCR：rapidocr-onnxruntime（离线）
+- 打包：PyInstaller onefile（后续）
+
+## 五、里程碑
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| M1 | `quark.py` 解析层 + CLI 打印文件树 | 任意分享能列出完整文件树（含递归/翻页） |
+| M2 | `ghd.py` + 单文件端到端 | 一条分享下单个文件，`ghd` 完成 |
+| M3 | 勾选界面 + 多文件串行 | GTA5 分卷场景跑通 |
+| M4 | 托盘 + 剪贴板 + 拖图 | 复制链接即触发 |
+| M5 | OCR 图片识别 | 截图能扣出链接和提取码 |
+| M6 | 打包 + 开机自启（可选） | 脱离 uv 运行 |
+
+## 六、已知未验证项
+1. `.rar/.7z` 归档文件走 `rich_text` 是否同样签发地址（按 fid 签发、与类型无关，风险低但未实测）。
+2. 转存兜底所需的 `/file/delete` 参数未验证（v2 才用）。
+3. 加密分享（提取码）未用真实样本验证。
+4. 超大分享（数百文件、多级目录）的递归深度与请求量控制。
+
+---
+
+## 七、M1 实施记录（已完成）
+
+### 落地结构
+```
+src/dlhelper/
+  models.py   RemoteFile / ShareInfo / FileTree / human_size
+  errors.py   异常分层 + 夸克错误码常量
+  quark.py    QuarkClient：token → list_files(递归+翻页) → get_direct_link(preview→download)
+  cli.py      dl-helper ls / link
+```
+
+### 实现中确认的事实（补充 F 系列）
+- **F20 分页上限**：`_size` 最大 100，传 200/500/1000 都只返回 100。
+- **F21 翻页终止**：`code=0` 但 `list` 为空即结束；不依赖 `metadata._total`（实测为 null）。
+- **F22 目录元信息位置**：在 `data.share`（含 title / file_num / first_fid）；顶层 `metadata` 存在但为空。
+- **F23 直链有效期因文件而异**：同一接口，3.99GB mkv 得 83590 秒（23.2 小时），1MB pdf 得 21600 秒（6 小时）。说明 TTL 由服务端按文件决定，不能写死；程序从 `auth_key` 动态解析。
+
+### 验收结果
+| 场景 | 结果 |
+|---|---|
+| 文件夹分享（1213 文件 / 227 目录 / 2.93GB） | ✅ 全部递归列出 |
+| 大文件直链（mkv 3.99GB） | ✅ preview，HTTP 206，magic `\x1aE\xdf\xa3` |
+| 小文件直链（pdf 1MB） | ✅ preview，HTTP 206，magic `%PDF-1.3` |
+| 离线单元测试 | ✅ 34 项全通过 |
+
+### 设计取舍
+- **取直链默认走 preview，失败才退回 download**：preview 免鉴权、寿命长、大小通吃；download 只在极端情况下兜底（且小文件要同会话 Cookie）。
+- **不缓存 URL**：直链寿命虽长，但队列里只存 `(share_key, fid, fid_token)`，用时才取，避免拿到过期地址。
+- **异常分层而非返回码**：调度层可以按异常类型决定重试（NetworkError）还是放弃（ShareExpiredError）。
+
+---
+
+## 八、M2 实施记录（已完成）
+
+### 落地结构
+```
+src/dlhelper/
+  ghd.py        GhostDownloader：probe / tasks / task / add / start / pause / remove
+  downloader.py Downloader + Ledger：去重、提交、轮询、重试、汇总
+tests/
+  test_downloader.py  离线状态机测试
+```
+
+CLI 新增：
+```powershell
+uv run dl-helper get "https://pan.quark.cn/s/xxxx" --index 0 --folder D:/Downloads
+uv run dl-helper get "https://pan.quark.cn/s/xxxx" --all --dry-run
+```
+
+### 实施中发现的三个真实缺陷（均已修复）
+
+#### 缺陷 1：ghd 不去重
+实测：同一 URL 连续 `add` 两次，得到**两个不同 taskId**，第二个文件名自动变成 `dup_test_a(1).pdf`；
+`--conflict overwrite` 也无法阻止重复任务产生。
+→ 对策：自建 `Ledger`，以 `share_key:fid` 为键记录提交与完成状态，提交前先查。
+
+#### 缺陷 2：直链没有 filename，ghd 会退化命名
+`dl-c-*` 直链的 URL 中不含 `filename=` 参数，`ghd add` 退化成取 URL 末段，
+实测得到 `66c6f1678b79470241cc41dabb2122b762374ee3.bin`，扩展名和可读性都丢了。
+→ 对策：`add` 时显式传 `--name`，并做 Windows 文件名清洗（非法字符、保留名 CON/PRN/COM1…、长度截断）。
+
+#### 缺陷 3：Ledger.put 关键字与位置参数冲突
+`put(share_key, fid, **{"fid": ...})` 会抛 `got multiple values for argument 'fid'`。
+→ 对策：签名改成 `put(share_key, fid, fields: dict | None)`，并加回归测试锁死。
+
+### 并发与排队（F16 的工程化）
+- 实测下载器并发恒为 3：`running` 长期 3，其余堆积为 `waiting`。
+- 直链 6~23 小时有效（F23），所以「排队等空位」是安全的。
+- 实现选择：**不主动 pause/remove 用户已有任务**，只按序提交并轮询；
+  任务失败才 `remove` 自己的残任务后重新解析重推。
+
+### 验收
+| 项 | 结果 |
+|---|---|
+| 离线测试总数 | 47 项全通过（含 3 个缺陷的回归用例）|
+| `--dry-run` 选择表达式 | ✅ `0,3,7` → 3 个文件 / 11.49GB |
+| 真实提交 | ✅ 任务带正确文件名 `夸克网盘使用指南.pdf` 入队 |
+| 排队行为 | ✅ 在 16 个 waiting 任务后正常等待，未抢占用户任务 |
+
+### M2 补充：并发上限来自配置，不是硬编码
+`%LOCALAPPDATA%\GhostDownloader\UserConfig.json` → `GeneralDownload.MaxTaskNum = 3`。
+同文件里还有 `DownloadFolder`、`NameConflict=keepBoth`、`DeleteFilesOnRemove=True` 等。
+
+工程含义：
+- 并发槽位数应当**读取该配置**而非写死 3，用户改了设置程序要跟着变。
+- `NameConflict=keepBoth` 解释了为什么重复 add 会得到 `xxx(1).pdf`（缺陷 1 的成因）。
+- `DeleteFilesOnRemove=True` 解释了 `ghd remove` 会连未完成文件一起删除 —— 这正是我们重推前需要的行为。
+
+### 新增：排队过期检测（缺陷 4）
+实测观察到真实风险：用户在下的 14 个 3.81GB 分卷，每 4 分钟只推进约 0.3%，
+单个分卷要跑数小时；我们的任务排在后面时，可能等到直链（6~23 小时）失效。
+→ 对策：`Job` 记录 `submitted_at` 与 `link_ttl`；
+轮询时若任务仍是 `waiting` 且已等待超过 `ttl × 0.7`（下限 5 分钟），
+视为直链可能失效，移除残任务并重新解析重推。已有回归测试覆盖。
+
+---
+
+## 九、M3 实施记录（勾选界面）
+
+### 落地结构
+```
+src/dlhelper/
+  picker.py      PySide6 图形勾选窗口（表格 + 搜索 + 类型过滤 + 批量选择）
+  cli_picker.py  终端勾选（无 GUI 环境的降级方案）
+  cli.py         pick 命令：自动在两者之间选择
+tests/
+  test_picker.py     图形层离线测试（QT_QPA_PLATFORM=offscreen）
+  test_cli_picker.py 终端层测试
+```
+
+### 设计决策
+
+#### D17. 图形 + 终端双实现，而不是只做图形
+理由：PySide6 体积大（完整包 242MB，其中 webengine 125MB 对本项目完全无用），
+安装受网络影响大。若只依赖 GUI，装不上就等于功能不可用。
+→ 终端版覆盖同样的能力（序号表达式 / 全选 / 按扩展名 / 搜索 / 翻页），
+`pick` 默认「有 GUI 用 GUI，没有就用终端」，`--cli` / `--gui` 可强制。
+
+#### D18. 先解析、后开窗
+理由：最初把解析塞进 QThread + 嵌套 `app.exec()`，既复杂又容易取不到结果。
+改成「解析阶段纯文本输出 → 解析完再启动 Qt」，代码短一半，行为可预测。
+代价：解析期间没有进度条（但解析本身通常只要几秒）。
+
+#### D19. 默认全不选
+理由：资源分享动辄上千文件（实测一个分享 1213 个），默认全选极易误下几十 GB。
+配合「只选当前筛选结果」按钮，可以做到「搜 .rar → 一键选中 → 开始」。
+
+#### D20. 记住上次输出目录
+写进 `~/.dlhelper/ui.json`。理由：每次重新选目录很烦，且默认目录来自
+下载器配置 `GeneralDownload.DownloadFolder`，用户改下载器设置后需能覆盖。
+
+### 界面能力
+| 功能 | 说明 |
+|---|---|
+| 大小/文件名/所在目录 | 三列可排序查看 |
+| 搜索框 | 匹配文件名与目录路径 |
+| 类型下拉 | 按扩展名过滤，按数量排序 |
+| 全选 / 全不选 / 反选 | |
+| 只选当前筛选结果 | 搜索 + 类型过滤后一键全选 |
+| 实时统计 | 「已选 N 项，共 X GB」 |
+| 输出目录 | 显示并可更改，自动记忆 |
+| 未选禁用开始按钮 | 防止空提交 |
+
+### 验收
+| 项 | 结果 |
+|---|---|
+| 终端勾选逻辑 | ✅ 序号/区间/全选/反选/扩展名/取消/EOF 全覆盖 |
+| 表达式解析 | ✅ `0,3,5-6`、`4-2` 反向、中文逗号、越界过滤 |
+| 未选就 done | ✅ 被拒绝并要求重选 |
+| 图形层 | 线上镜像安装受限，待 PySide6 就绪后跑 offscreen 测试 |
+
+### 缺陷 5（M3）：模态弹窗把程序卡死
+现象：`_accept()` 在未选文件时调用 `QMessageBox.information(...)`，
+随后整个进程永久挂起；pytest 只输出一个点就再无响应。
+排查过程：
+1. 先怀疑多次构造 QDialog —— 写脚本连建 6 个对话框，每个 0.00s，排除。
+2. 再怀疑 `save_last_folder` —— 单独调用瞬间返回，排除。
+3. 定位到 `_accept()` 的空选择分支 → `QMessageBox` 是**模态**的，
+   在 offscreen / 无交互环境里会一直等用户点「确定」，永远等不到。
+修复：改为在窗口底部状态行就地提示（`_flash()`），不弹任何模态框。
+同时移除 `cmd_pick` 里成功/失败时的 `QMessageBox`，改为终端输出。
+
+**通用规则**：凡是可能在无人值守环境运行的 GUI 代码，禁止使用模态对话框
+（`QMessageBox`、`QFileDialog.getExistingDirectory` 之外的阻塞式调用）。
+需要提示就写进界面控件，需要收集输入就用非模态窗口。
+
+### 安装教训：PySide6 要用 essentials
+- 完整 `pyside6` 会拉 `pyside6-webengine`（125.6MB）+ addons（38.6MB）+ essentials（78.3MB）≈ 242MB，
+  实测卡在下载且缓存零增长。
+- 只装 `pyside6-essentials`（78.3MB，含 QtWidgets）→ 6 秒完成。
+- 镜像选择：`pypi.org` 直连可用；清华索引可达；阿里云索引可达但其 `/packages/` 直链返回 403。
+
+---
+
+## 十、M4 实施记录（托盘 + 剪贴板 + OCR）
+
+### 落地结构
+```
+src/dlhelper/
+  extract.py  从文本/图片/剪贴板提取分享链接与提取码
+  ocr.py      RapidOCR 封装（延迟加载）
+  tray.py     托盘常驻 + 剪贴板监听 + 菜单
+  cli.py      tray 命令
+tests/
+  test_extract.py  提取逻辑测试
+```
+
+### 关键实现
+
+#### 提取规则（D21）
+只认 `pan.quark.cn/s/<key>`，不猜测其他网盘 —— 实测把百度/阿里云盘链接放进去都应被拒绝，
+避免误判后拿一个错链接去解析。
+
+提取码的三级查找顺序：
+1. 链接自身 query 的 `?pwd=`（最可信）
+2. 链接后 64 字符（最常见的「链接：xxx 提取码：abcd」）
+3. 链接前 48 字符（「提取码 abcd 链接：xxx」的倒装写法）
+超出这个窗口的「提取码」不认 —— 防止抓到全文里无关的数字。
+
+#### 提取码合理性判断（D22）
+排除「纯数字且长度 > 4」的候选。
+理由：夸克常见 4 位数字提取码（如 `2023`）**必须保留**，但 `20241123` 这种
+8 位数字更像是年份或分辨率，误判会导致解析失败。这条规则的边界来自实测：
+一开始我把 4 位也排除了，结果把合法的 `2023` 也丢掉了。
+
+#### 托盘设计（D23）
+- 剪贴板轮询 900ms：够快且不烧 CPU；只在内容变化时处理。
+- 同链接 30 秒内不重复触发：复制一次触发一次，避免重复下载。
+- **全程零模态对话框**：延续 M3 的教训，提示一律走气泡通知。
+- 启动时先记住当前剪贴板内容，避免把历史内容当成新输入。
+- 菜单含「暂停剪贴板监听」：某些场景（复制大量文本）需要临时关掉。
+
+#### OCR 延迟加载（D24）
+RapidOCR 首次初始化约 4 秒并占用较多内存，因此只在真正识别图片时才加载。
+没装依赖时返回明确原因（提示 `uv add rapidocr-onnxruntime`），不影响文本链路。
+
+### 验收
+| 项 | 结果 |
+|---|---|
+| 提取逻辑（真实夸克文案） | ✅ `e7e9d4847ff7` |
+| 中文/URL/倒装提取码 | ✅ ab12 / zz99 / abcd |
+| 4 位数字保留、超长数字排除 | ✅ `2023` 保留，`20241123` 排除 |
+| 多链接各自匹配密码 | ✅ |
+| 非夸克链接拒绝 | ✅ 百度/阿里云盘 |
+| 托盘图标、菜单、去重 | ✅ 7 项菜单，30s 去重 |
+| **OCR 端到端** | ✅ 真实图片识别中文 4.5s，正确提取 `9f8e7d6c5b4a` + `k7m2` |
+| 单元测试 | ✅ 25 项（extract） |
