@@ -117,6 +117,23 @@ class TestDownloadTreeResolvesDownloader:
         assert result["summary"].get("done") == 1
 
 
+def pump_until(app, predicate, timeout=3.0, interval=0.02):
+    """处理事件直到 predicate() 为真或超时。
+
+    不能「提交任务后立刻断言」：跨线程信号要排队到主线程，
+    CI 机器上这一步可能比本地慢几十毫秒，立刻断言会偶发失败
+    （实测 GitHub Actions 上就挂过一次）。
+    """
+    end = time.time() + timeout
+    while time.time() < end:
+        app.processEvents()
+        if predicate():
+            return True
+        time.sleep(interval)
+    app.processEvents()
+    return predicate()
+
+
 class TestHintTracksRunnerState:
     """界面提示必须跟着真实任务状态走，不能残留。"""
 
@@ -138,18 +155,14 @@ class TestHintTracksRunnerState:
         win = MainWindow(tray)
         tray.window = win
 
-        runner.submit("下载 1 个文件", lambda: time.sleep(0.3))
-        app.processEvents()
-        assert "后台有任务在执行" in win.hint.text(), "任务在跑时必须显示"
+        runner.submit("下载 1 个文件", lambda: time.sleep(0.6))
+        assert pump_until(app, lambda: "后台有任务在执行" in win.hint.text()), (
+            "任务在跑时必须显示，实际：" + repr(win.hint.text())
+        )
 
         # 任务结束：不需要任何人调 set_status，提示应自行消失
-        end = time.time() + 2.0
-        while time.time() < end:
-            app.processEvents()
-            time.sleep(0.02)
-
-        assert not runner.busy
-        assert "后台有任务在执行" not in win.hint.text(), (
+        assert pump_until(app, lambda: not runner.busy, timeout=5.0)
+        assert pump_until(app, lambda: "后台有任务在执行" not in win.hint.text()), (
             "任务结束后提示仍在，界面在撒谎：" + win.hint.text()
         )
         runner.shutdown()
@@ -165,17 +178,14 @@ class TestHintTracksRunnerState:
         win = MainWindow(tray)
         tray.window = win
 
-        runner.submit("x", lambda: time.sleep(0.4))
-        app.processEvents()
+        runner.submit("x", lambda: time.sleep(0.6))
         tray.set_status("正在下载 1 个文件")
-        app.processEvents()
-        assert "后台有任务在执行" in win.hint.text()
+        assert pump_until(app, lambda: "后台有任务在执行" in win.hint.text()), (
+            "set_status 之后仍应带上后台状态，实际：" + repr(win.hint.text())
+        )
 
-        end = time.time() + 2.0
-        while time.time() < end:
-            app.processEvents()
-            time.sleep(0.02)
-        assert "后台有任务在执行" not in win.hint.text()
+        assert pump_until(app, lambda: not runner.busy, timeout=5.0)
+        assert pump_until(app, lambda: "后台有任务在执行" not in win.hint.text())
         runner.shutdown()
 
     def test_hint_refresh_works_without_show(self, app):
@@ -193,15 +203,13 @@ class TestHintTracksRunnerState:
         win = MainWindow(tray)
         tray.window = win
 
-        runner.submit("x", lambda: time.sleep(0.3))
-        app.processEvents()
-        win._refresh_hint()
-        assert "后台有任务在执行" in win.hint.text()
+        runner.submit("x", lambda: time.sleep(0.6))
+        assert pump_until(app, lambda: (win._refresh_hint() or True)
+                      and "后台有任务在执行" in win.hint.text()), (
+            "窗口未显示时 _refresh_hint 也要能反映状态，实际：" + repr(win.hint.text())
+        )
 
-        end = time.time() + 2.0
-        while time.time() < end:
-            app.processEvents()
-            time.sleep(0.02)
+        assert pump_until(app, lambda: not runner.busy, timeout=5.0)
         win._refresh_hint()
         assert "后台有任务在执行" not in win.hint.text()
         runner.shutdown()
