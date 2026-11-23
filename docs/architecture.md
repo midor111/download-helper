@@ -360,3 +360,68 @@ RapidOCR 首次初始化约 4 秒并占用较多内存，因此只在真正识�
 | 托盘图标、菜单、去重 | ✅ 7 项菜单，30s 去重 |
 | **OCR 端到端** | ✅ 真实图片识别中文 4.5s，正确提取 `9f8e7d6c5b4a` + `k7m2` |
 | 单元测试 | ✅ 25 项（extract） |
+
+---
+
+## 十一、M5 实施记录（打包与发布）
+
+### 落地结构
+```
+dlhelper.spec      PyInstaller 配置（双目标：CLI + 托盘）
+tray_main.py       托盘版入口（无控制台，日志写 ~/.dlhelper/tray.log）
+main.py            CLI 版入口
+.github/workflows/tests.yml  CI
+```
+
+### 打包产物
+| 目标 | 路径 | 用途 |
+|---|---|---|
+| `dl-helper.exe` | `dist/dl-helper/` | 命令行版，五个子命令 |
+| `DownloadHelper.exe` | `dist/DownloadHelper/` | 托盘版，双击即用，无黑窗 |
+
+体积从初版 332.7 MB 优化到 **254.2 MB**。
+
+### 体积优化（D25）
+分析出前几大占用后逐项裁掉：
+
+| 文件 | 大小 | 处理 |
+|---|---|---|
+| `cv2.pyd` | 86.3 MB | 保留（OCR 必需） |
+| `opencv_videoio_ffmpeg510_64.dll` | 39.3 MB | **剔除**（不做视频解码） |
+| `opencv_videoio_ffmpeg` | 39.3 MB | **剔除** |
+| `libscipy_openblas64` | 19.6 MB | **剔除**（没用到 scipy） |
+| `opengl32sw.dll` | 19.7 MB | **剔除**（界面只有表格，用系统 GDI） |
+
+做法：在 Analysis 之后按文件名关键字过滤 `analysis.binaries`，
+比 `excludes` 更精确（`excludes` 只作用于 Python 模块，管不到 DLL）。
+剔除后重新验证 OCR 仍正常 —— 裁剪的是视频编解码与科学计算库，OCR 只做图像预处理。
+
+### 可移植性修复（D26）
+原代码把 ghd 路径硬编码为 `E:\Application\...`，别人机器上必然失效。
+改为四级探测：
+1. 环境变量 `DLHELPER_GHD`
+2. `PATH` 里的 `ghd`
+3. 配置里记住的上次路径（`~/.dlhelper/ui.json`）
+4. 常见安装位置（Program Files / 便携版目录）
+
+命中后写回配置，下次直接秒开。
+
+### 打包踩的坑（缺陷 6）
+`SPECPATH` 在本机 PyInstaller 6.22.3 下指向的是**父目录**而非 spec 所在目录，
+导致 `ROOT / "main.py"` 解析成 `E:\Code\main.py` 而报 "script not found"。
+修复：以「能找到 main.py」为准逐级回退（SPECPATH → 其父目录 → cwd）。
+
+### 验收
+| 项 | 结果 |
+|---|---|
+| `dl-helper.exe --help` | ✅ 五个子命令齐全 |
+| exe 真实解析（联网） | ✅ 正确列出 `夸克网盘使用指南.pdf` |
+| exe 取直链 | ✅ preview 路径，6 小时有效期 |
+| 裁剪后 OCR | ✅ 仍能识别并提取 `9f8e7d6c5b4a` / `k7m2` |
+| 体积 | 332.7 MB → 254.2 MB |
+| 单元测试 | ✅ 109 项 |
+
+## 十二、发布
+
+仓库：<https://github.com/midor111/download-helper>（MIT）
+CI：Windows runner 上跑 pytest（Python 3.12 / 3.13）
