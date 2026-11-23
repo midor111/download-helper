@@ -85,7 +85,34 @@
 `dlhelper.spec` 的 `hiddenimports` 是手写清单，新增模块后不补就会打出缺模块的 exe。
 **改完代码重新打包并试运行一次。**
 
-### 18. Qt 在 Windows 上进程退出码不可靠
+### 18. Qt 控件只能在主线程创建和 exec
+第二轮为修「界面卡死」，把 `_handle_share_interactive` 整体丢进后台线程，
+而它内部会 `QApplication.instance() + FilePickerDialog.exec()`。
+实测后台 exec() 报：
+```
+QObject::startTimer: current thread's event dispatcher has already been destroyed
+```
+打包后的 Qt 会直接崩进程且不抛 Python 异常 —— 表现为「点了就闪退」。
+
+**正确划分**：网络/子进程在后台；一切 Qt 控件在主线程。
+需要弹窗时，用 `app.after(callback)` 把控制权交回主线程。
+
+### 19. 不要用 Q_ARG(object) 传 Python 函数
+`QMetaObject.invokeMethod(..., Q_ARG(object, func))` 会抛
+`Unable to find a QMetaType for "object"`，异常被吞后回调静默丢失。
+正确做法：自定义一个 Qt 信号，跨线程 `emit()` 时自动排队到接收者线程。
+
+### 20. 托盘程序必须有一个可见的主窗口
+只用 `QSystemTrayIcon` 时，用户双击 exe 只会看到通知区多个小图标，
+会以为程序没启动。启动时调用 `show_main_window()`；
+关闭窗口应 `event.ignore() + hide()` 收进托盘，而不是退出。
+
+### 21. 要防多实例
+重复双击会起多个进程：抢托盘图标、复制一次触发两次下载。
+用命名互斥量（`single_instance.InstanceLock`）挡住，
+第二个实例改写信号文件让已有实例把窗口唤到前台。
+
+### 22. Qt 在 Windows 上进程退出码不可靠
 pytest 明确输出 \`131 passed\`，但进程退出码可能是 1 或 0xC0000005。
 CI 与验证脚本一律解析输出判定成败。
 
