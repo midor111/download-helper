@@ -425,3 +425,8 @@ main.py            CLI 版入口
 
 仓库：<https://github.com/midor111/download-helper>（MIT）
 CI：Windows runner 上跑 pytest（Python 3.12 / 3.13）
+
+### D27. 仓库可见性：私有
+结论：<https://github.com/midor111/download-helper> 设为 **private**。
+理由：按用户要求。代码本身不包含任何凭据或令牌（`~/.dlhelper/` 与 `.venv` 均在忽略列表），
+私有化只是使用者的选择，不影响仓库内容的完整性。

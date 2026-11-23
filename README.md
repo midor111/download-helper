@@ -52,7 +52,7 @@ Download Helper 把 1~4 全部省掉：解析、取直链、推送下载器一�
 ## 安装
 
 ```powershell
-git clone https://github.com/midor111/download-helper.git
+git clone https://github.com/midor111/download-helper.git   # 私有仓库，需先登录 gh
 cd download-helper
 uv sync
 uv pip install -e .
