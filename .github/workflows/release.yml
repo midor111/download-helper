@@ -53,6 +53,9 @@ jobs:
             exit 1
           }
           Write-Output "::notice::测试通过，开始构建"
+          # 必须显式 exit 0：$output 那行 uv run 的退出码会变成整个步骤的退出码。
+          # 实测漏了这句，pytest 明明输出 182 passed，步骤仍报 exit code 1。
+          exit 0
 
       - name: 构建（PyInstaller，两个目标）
         run: uv run pyinstaller dlhelper.spec --noconfirm --clean
