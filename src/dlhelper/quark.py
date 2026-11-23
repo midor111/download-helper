@@ -221,6 +221,22 @@ class QuarkClient:
     def info(self) -> ShareInfo:
         return self._info
 
+    @property
+    def stoken(self) -> str:
+        """本次会话的 stoken；与 fid_token 绑定，跨阶段要一起带过去。"""
+        return self._stoken
+
+    def adopt_session(self, stoken: str) -> None:
+        """沿用另一个实例解析出的会话，避免重新取 token。
+
+        必须这么做：fid_token 属于某一次 stoken 会话，换会话后
+        download 接口会返回 41020「转存文件token校验异常」（实测）。
+        """
+        if stoken:
+            self._stoken = stoken
+            if not self._info.share_url:
+                self._info.share_url = f"https://pan.quark.cn/s/{self.share_key}"
+
     # ---------- 第二步：列目录 ----------
 
     def _list_dir(self, pdir_fid: str) -> Iterator[dict]:

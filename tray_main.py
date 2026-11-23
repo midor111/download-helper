@@ -70,7 +70,7 @@ def main() -> int:
                 share = getattr(ref, "url", str(ref))
                 password = getattr(ref, "password", "")
                 try:
-                    tree = parse_share_only(share, password)
+                    tree, stoken = parse_share_only(share, password, return_session=True)
                 except Exception as exc:  # noqa: BLE001
                     _log(f"解析失败: {exc}")
                     app.after(lambda: app.notify("解析失败", str(exc)[:120]))
@@ -78,11 +78,11 @@ def main() -> int:
                     return
 
                 # 解析完成，回主线程弹勾选窗口
-                app.after(lambda: pick_and_download(tree, share, password))
+                app.after(lambda: pick_and_download(tree, share, password, stoken))
 
             runner.submit(f"解析 {ref}", parse_work)
 
-        def pick_and_download(tree, share: str, password: str) -> None:
+        def pick_and_download(tree, share: str, password: str, stoken: str) -> None:
             """主线程：弹勾选窗口（Qt 控件必须在这里创建）。"""
             if not tree or not tree.files:
                 app.notify("没有文件", "这个分享里没有可下载的文件")
@@ -109,7 +109,11 @@ def main() -> int:
 
                 _log(f"开始下载 {len(files)} 个文件 -> {folder}")
                 try:
-                    result = download_tree(tree, share, password, files, folder, args)
+                    # 必须带上解析阶段的 stoken：fid_token 与它绑定了同一次会话，
+                    # 否则取直链会得到 41020「转存文件token校验异常」。
+                    result = download_tree(
+                        tree, share, password, files, folder, args, stoken=stoken
+                    )
                 except Exception as exc:  # noqa: BLE001
                     _log(f"下载失败: {exc}")
                     app.after(lambda: app.notify("下载失败", str(exc)[:120]))
@@ -150,7 +154,11 @@ class _TrayArgs:
 
     def __init__(self, *, folder: str = "") -> None:
         self.folder = folder
-        self.ledger = ".dlhelper/ledger.json"
+        # 用固定路径而不是相对路径：打包后从任意目录双击启动时，
+        # 相对路径会让账本跟着工作目录漂移，去重记录形同不存在。
+        from dlhelper.downloader import default_ledger_path
+
+        self.ledger = str(default_ledger_path())
         self.retries = 2
         self.interval = 3.0
         self.dry_run = False

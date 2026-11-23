@@ -1,8 +1,26 @@
 # Download Helper
 
+<img src="assets/icon_256.png" width="96" alt="Download Helper 图标">
+
 把「夸克网盘分享链接 → 文件下载完成」从五步手动操作压缩成一步。
 
 复制一条分享链接，剩下的交给它。
+
+## 启动哪一个
+
+打包后会得到两个 exe，**日常用 `DownloadHelper.exe`**：
+
+| 程序 | 形态 | 什么时候用 |
+|---|---|---|
+| `DownloadHelper.exe` | 托盘常驻，无黑窗 | 日常使用：双击即启动，复制链接自动处理 |
+| `dl-helper.exe` | 命令行 | 脚本、批处理、CI 里调用子命令 |
+
+从源码运行时对应的两条命令：
+
+```powershell
+uv run python tray_main.py            # 托盘版，等同 DownloadHelper.exe
+uv run dl-helper ls "分享链接"         # 命令行版，等同 dl-helper.exe
+```
 
 ## 界面
 
@@ -158,8 +176,8 @@ ghd 的并发上限、默认下载目录直接从 Ghost Downloader 的
 ## 开发
 
 ```powershell
-uv run pytest tests -q            # 单元测试（109 项）
-uv run python tools/verify/verify_m1.py   # 联网：验证直链可下载
+uv run pytest tests -q                     # 单元测试（176 项，离线）
+uv run python tools/verify/verify_m1.py    # 联网：验证直链可下载
 ```
 
 项目结构：
@@ -178,11 +196,11 @@ src/dlhelper/
   tray.py        托盘与剪贴板监听
   cli.py         命令行入口
 docs/
-  architecture.md              架构与实施记录
+  architecture.md              结构、线程模型、模块职责
   decisions-download-helper.md 实测事实与决策
 tools/
-  probes/   接口行为探针
-  verify/   端到端验证脚本
+  probes/   接口行为探针（需联网）
+  verify/   端到端验证与截图
 ```
 
 ## 已知限制

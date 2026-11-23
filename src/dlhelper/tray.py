@@ -39,8 +39,43 @@ CLIPBOARD_INTERVAL_MS = 900
 DEDUPE_SECONDS = 30
 
 
+def _asset_dir() -> Path | None:
+    """定位图标资源目录。
+
+    打包后资源被解到 `sys._MEIPASS/assets`；源码运行时在仓库根 `assets/`。
+    """
+    candidates = []
+    meipass = getattr(sys, "_MEIPASS", "")
+    if meipass:
+        candidates.append(Path(meipass) / "assets")
+    here = Path(__file__).resolve()
+    candidates.append(here.parents[2] / "assets")   # src/dlhelper -> 仓库根
+    candidates.append(here.parent / "assets")
+    for path in candidates:
+        if path.is_dir():
+            return path
+    return None
+
+
+def app_icon() -> QIcon:
+    """应用图标：优先用 assets/icon.ico，缺失时退回代码绘制。
+
+    ico 内含 16~256 各档，Windows 会在托盘、任务栏、Alt-Tab 里
+    自动挑合适的那一档，不用自己缩放。
+    """
+    base = _asset_dir()
+    if base is not None:
+        for name in ("icon.ico", "icon_256.png", "icon.png"):
+            candidate = base / name
+            if candidate.is_file():
+                icon = QIcon(str(candidate))
+                if not icon.isNull():
+                    return icon
+    return make_icon()
+
+
 def make_icon(color: str = "#2d7ff9", size: int = 64) -> QIcon:
-    """画一个简单的托盘图标：圆角方块 + 向下箭头。"""
+    """兜底图标：资源缺失时用代码画一个，避免托盘出现空白。"""
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
 
@@ -144,7 +179,7 @@ class TrayApp(QObject):
 
         self._call_requested.connect(self._run_queued_call, Qt.ConnectionType.QueuedConnection)
 
-        self.icon = make_icon()
+        self.icon = app_icon()
         self.tray = DropTrayIcon(self.icon, self)
         self.tray.setToolTip("Download Helper — 复制夸克链接即可")
         self.tray.files_dropped.connect(self._on_files_dropped)

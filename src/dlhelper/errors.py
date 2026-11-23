@@ -34,10 +34,6 @@ class NetworkError(QuarkError):
     """网络或接口临时错误，可重试。"""
 
 
-class NotADirectoryError(QuarkError):
-    """路径不是目录。"""
-
-
 class QuarkApiError(QuarkError):
     """夸克接口返回业务错误。"""
 

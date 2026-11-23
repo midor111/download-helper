@@ -213,3 +213,14 @@ C: 420G 可用 / D: 93G / E: 276G。
    └─ ghd add <直链> [-H "Cookie: ..."] → taskId
       └─ ghd task <id> 轮询 status → completed 后清理
 ```
+### F20. fid_token 与 stoken 属同一次会话，跨会话复用必失败
+实测（2026-11-23）：
+- 同一个 `QuarkClient` 内 `list_files()` 后立刻 `get_direct_link()` → `preview` 成功，拿到 `dl-c-*` 直链。
+- 解析用一个 client、取直链换另一个 client（即使分享相同、`fid_token` 原样传入）：
+  `preview` 也不签发，回退到 `POST /file/download` 得 `code=41020`
+  「转存文件token校验异常[e605... token校验异常]」。
+
+原因：`share_fid_token` 是绑定在某个 `stoken` 会话上的凭证，换会话即失效。
+→ 结论：**解析与下载必须共用同一个 stoken**。托盘分两阶段开 client，
+  所以把 stoken 显式传下去（`QuarkClient.adopt_session`），不要去重新取 token。
+→ 这个失败发生在「推送下载器」第一步，表现是「任务秒失败」，很容易被误判成下载器问题。

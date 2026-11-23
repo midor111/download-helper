@@ -73,14 +73,3 @@ class TaskRunner(QObject):
             self._pool.shutdown(wait=wait)
         except RuntimeError:
             pass
-
-
-def run_in_thread(name: str, func: Callable[..., Any], *args: Any, **kwargs: Any) -> ThreadPoolExecutor:
-    """便捷函数：一次性在后台跑。
-
-    返回 executor 仅供调用方在需要时 shutdown；不返回结果，
-    需要结果请用 TaskRunner 的信号。
-    """
-    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dlhelper")
-    pool.submit(func, *args, **kwargs)
-    return pool

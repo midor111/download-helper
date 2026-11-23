@@ -71,12 +71,3 @@ def ocr_image_text(path: str | Path) -> str:
                 lines.append(text.strip())
 
     return "\n".join(lines)
-
-
-def is_available() -> tuple[bool, str]:
-    """检查 OCR 是否可用，用于启动时提示。"""
-    try:
-        _load_engine()
-        return True, ""
-    except RuntimeError as exc:
-        return False, str(exc)

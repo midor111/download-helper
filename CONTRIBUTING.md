@@ -33,9 +33,9 @@ uv run pytest tests/test_picker.py -q
 
 ## 改解析逻辑前先看这里
 
-`docs/decisions-download-helper.md` 里记录了每一条接口行为的**实测依据**（F 编号）。
-夸克的接口没有公开文档，结论都来自真实请求验证。改 `quark.py` 之前请先读，
-并用 `tools/probes/` 里的脚本重新验证。
+`docs/decisions-download-helper.md` 记录每条接口行为的实测依据（F 编号）。
+夸克没有公开文档，结论都来自真实请求。改 `quark.py` 前先读，
+改完用下面的探针重新验证。
 
 ## 验证脚本
 
@@ -49,15 +49,8 @@ uv run pytest tests/test_picker.py -q
 
 ## 几个容易踩的坑
 
-1. **不要用模态对话框**。托盘程序常无人值守，`QMessageBox` 会永久阻塞进程。
-   需要提示就写进界面控件或走托盘气泡。
-2. **ghd 不会去重**。同一个 URL 提交两次会产生两个任务，文件名还会变成 `xx(1).pdf`。
-   去重靠 `downloader.Ledger`。
-3. **直链 URL 里没有 filename**。不显式传 `--name`，下载器会退化成
-   `66c6f167....bin` 这种名字。
-4. **装 pyside6-essentials 而不是 pyside6**。完整包带 webengine（125MB），
-   本项目用不到，实测容易卡在下载。
-5. **4 位数字是合法提取码**。别把 `2023` 当成年份过滤掉。
+统一记在 [`AGENTS.md` 的「这个项目特有的坑」](AGENTS.md#这个项目特有的坑)，
+只维护那一份。其中多数已被测试拦住，改动前先跑一遍测试更省事。
 
 ## 提交约定
 

@@ -1,35 +1,11 @@
 #!/bin/sh
-# 拦住过大的文件：超过 20KB（约 5000 token）就拒绝提交。
-# agent 读文件是整份读进上下文的，一个大文件会挤掉几十个有用的小文件。
-# 跳过：图片、lockfile、构建产物、外部研究克隆（agent 不会整份读它们）。
-
-LIMIT=20480
-failed=0
-
-files=$(git diff --cached --name-only --diff-filter=ACM)
-
-for f in $files; do
-  case "$f" in
-    *.png|*.jpg|*.jpeg|*.gif|*.webp|*.ico|*.svg|*.pdf|*.ico) continue ;;
-    uv.lock|*/uv.lock|package-lock.json|*.lock) continue ;;
-    dist/*|build/*|.venv/*|_research/*|*.pyc) continue ;;
-    *) ;;
-  esac
-
-  [ -f "$f" ] || continue
-  size=$(wc -c < "$f" | tr -d " ")
-  if [ "$size" -gt "$LIMIT" ]; then
-    kb=$((size / 1024))
-    echo "[!] $f  (${kb} KB > 20 KB)"
-    echo "    agent 每次都要整份读进上下文，太大就挤掉别的文件。"
-    echo "    请按功能拆成几个文件，或把细节挪进 docs/ 并在注释里指过去。"
-    failed=1
-  fi
-done
-
-if [ "$failed" -ne 0 ]; then
-  echo ""
-  echo "提交被拦下：上面这些文件超出 20KB 上限。"
-  exit 1
-fi
-exit 0
+# 入口：转交 PowerShell 实现。
+#
+# 为什么不直接在 sh 里写：Git for Windows 的 sh 在钩子环境里
+# 拿不到 cat/awk/stat/wc/dirname（实测全部 command not found），
+# 用它们算文件大小会静默失效 —— 钩子看着装了，其实拦不住任何东西。
+#
+# 用 $0 推导自身所在目录，不依赖 dirname。
+here=${0%/*}
+[ "$here" = "$0" ] && here=.
+exec "/c/Program Files/PowerShell/7/pwsh.exe" -NoProfile -ExecutionPolicy Bypass -File "$here/pre-commit.ps1"

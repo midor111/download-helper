@@ -328,17 +328,33 @@ def cmd_tray(args: argparse.Namespace) -> int:
     return app.run()
 
 
-def parse_share_only(share, password=""):
+def parse_share_only(share, password="", *, return_session: bool = False):
     """只做解析（纯网络），可在后台线程安全调用。
 
     刻意不碰任何 Qt 对象。
+
+    return_session=True 时额外返回这次解析用的 stoken。
+    原因（实测 41020）：夸克的 fid_token 与 stoken 是同一次会话绑定的，
+    拿一个 client 解析、再用另一个 client 取直链，download 接口会回
+    「转存文件token校验异常」。托盘是分两个阶段开 client 的，
+    所以必须把 stoken 一起带到下载阶段。
     """
     with QuarkClient(share, password) as client:
-        return client.list_files()
+        tree = client.list_files()
+        return (tree, client.stoken) if return_session else tree
 
 
-def download_tree(tree, share, password, files, folder, args):
-    """把选中的文件推送到下载器并等待结果。纯网络与子进程，可在后台线程调用。"""
+def download_tree(tree, share, password, files, folder, args, *, stoken=""):
+    """把选中的文件推送到下载器并等待结果。纯网络与子进程，可在后台线程调用。
+
+    stoken 传解析阶段那次的会话令牌：fid_token 与它绑定，
+    换成新会话会得到 41020（转存文件token校验异常）。
+    """
+    # 导入必须在这个函数里做：cli 的其余入口各自在函数内 import，
+    # 模块级没有 Downloader，这里漏一次就是运行时 NameError
+    # （实测表现为「任务 1 秒内失败，但界面还显示后台有任务在执行」）。
+    from .downloader import Downloader
+
     events = []
 
     def on_event(event, job):
@@ -352,6 +368,8 @@ def download_tree(tree, share, password, files, folder, args):
         print(f"  {line}")
 
     with QuarkClient(share, password) as client:
+        if stoken:
+            client.adopt_session(stoken)
         downloader = Downloader(
             client,
             folder=folder or None,

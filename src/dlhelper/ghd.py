@@ -319,24 +319,6 @@ def _config_path() -> Path | None:
     return None
 
 
-def max_task_num(default: int = 3) -> int:
-    """读取下载器的并发任务上限（MaxTaskNum）。
-
-    实测该值来自 %LOCALAPPDATA%%/GhostDownloader/UserConfig.json 的
-    GeneralDownload.MaxTaskNum；读不到时退回 3。
-    """
-    path = _config_path()
-    if not path:
-        return default
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        general = data.get("GeneralDownload") or {}
-        value = int(general.get("MaxTaskNum") or default)
-        return max(1, value)
-    except (json.JSONDecodeError, OSError, TypeError, ValueError):
-        return default
-
-
 def download_folder(default: str = "") -> str:
     """读取下载器的默认下载目录。"""
     path = _config_path()

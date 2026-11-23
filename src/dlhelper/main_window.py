@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QFrame,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from .theme import build_stylesheet, get_palette
+from .tray import app_icon
 
 
 class MainWindow(QWidget):
@@ -35,8 +36,17 @@ class MainWindow(QWidget):
 
         self.setWindowTitle("Download Helper")
         self.resize(720, 380)
+        self.setWindowIcon(app_icon())
         self.setStyleSheet(build_stylesheet(self.palette_))
         self._build_ui()
+
+        # 提示行反映的是 runner.busy，而任务结束不会主动通知界面。
+        # 只靠 set_status 刷新会让「后台有任务在执行」一直挂着（实测复现），
+        # 所以用一个低频定时器跟着真实状态走。
+        # 定时器只在窗口可见时运行：托盘常驻时窗口是隐藏的，不必空转。
+        self._hint_timer = QTimer(self)
+        self._hint_timer.setInterval(500)
+        self._hint_timer.timeout.connect(self._refresh_hint)
 
     # ---------- 界面 ----------
 
@@ -126,7 +136,28 @@ class MainWindow(QWidget):
 
         self._refresh_hint()
 
-    def _refresh_hint(self) -> None:
+    def _bind_runner(self) -> None:
+        """订阅后台执行器的状态变化，让提示即时更新。
+
+        只靠 _hint_timer 轮询也能收敛，但有 500ms 延迟；任务开始/结束时
+        这两条信号能把提示立刻推到正确状态。接收者是本窗口（主线程 QObject），
+        跨线程 emit 会自动排队，不需要额外处理。
+        """
+        runner = getattr(self.tray_app, "runner", None)
+        if runner is None or runner is getattr(self, "_bound_runner", None):
+            return
+        self._bound_runner = runner
+        for name in ("started", "finished", "failed"):
+            signal = getattr(runner, name, None)
+            if signal is None:
+                continue
+            try:
+                signal.connect(self._refresh_hint)
+            except (RuntimeError, TypeError):
+                pass
+
+    def _refresh_hint(self, *_ignored) -> None:
+        self._bind_runner()
         parts = []
         w = getattr(self.tray_app, "window", None)
         if w is not None and w is not self:
@@ -134,7 +165,11 @@ class MainWindow(QWidget):
         runner = getattr(self.tray_app, "runner", None)
         if runner is not None and getattr(runner, "busy", False):
             parts.append("后台有任务在执行")
-        self.hint.setText("　·　".join(parts) if parts else "")
+        text = "　·　".join(parts)
+        # Qt 对相同文本不发 events，这里手动比对：任务结束后必须能把旧提示清掉，
+        # 否则「后台有任务在执行」会一直留到下次 set_status 为止（实测卡死）。
+        if self.hint.text() != text:
+            self.hint.setText(text)
 
     # ---------- 状态 ----------
 
@@ -180,6 +215,17 @@ class MainWindow(QWidget):
 
     def _on_open_folder(self) -> None:
         self.tray_app._open_folder()
+
+    # ---------- 显隐 ----------
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._refresh_hint()
+        self._hint_timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        self._hint_timer.stop()
 
     # ---------- 关闭行为 ----------
 

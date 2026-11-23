@@ -15,13 +15,11 @@
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QApplication,
     QComboBox,
     QDialog,
     QFrame,
@@ -325,15 +323,3 @@ def save_last_folder(folder: str) -> None:
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     except OSError:
         pass
-
-
-def pick_files(
-    tree: FileTree,
-    *,
-    default_folder: str = "",
-) -> tuple[list[RemoteFile], str] | None:
-    app = QApplication.instance() or QApplication(sys.argv)
-    dialog = FilePickerDialog(tree, default_folder=default_folder)
-    if dialog.exec() == QDialog.DialogCode.Accepted:
-        return dialog.selected, dialog.output_folder
-    return None
