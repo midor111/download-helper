@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.2
+
+修掉 release workflow 的门禁 bug（0.2.1 因此没能发出来）。
+
+- **门禁步骤漏 `exit 0`**：`$output = uv run ... pytest` 这一行的退出码
+  会变成整个 step 的退出码。Qt 在 offscreen 下可能返回 1，于是
+  pytest 明确输出 `182 passed`，步骤仍被判 `exit code 1`，
+  构建被自己挡住。`tests.yml` 的通过分支本来有 `exit 0`，这边漏了。
+
 ## 0.2.1
 
 发布流程改为 tag 触发自动构建，并修掉一个会让 CI 与打包都失败的隐患。
