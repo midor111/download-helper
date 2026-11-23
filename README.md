@@ -6,11 +6,15 @@
 
 ## 界面
 
-勾选窗口（全不选，默认避免误下）：
+界面风格对齐 Ghost Downloader（Fluent Design），配色取自其真实窗口的像素采样：
+
+![与 Ghost Downloader 对照](docs/images/compare_ui.png)
+
+勾选窗口（默认全不选，避免误下）：
 
 ![勾选窗口](docs/images/picker_empty.png)
 
-按类型过滤后「只选当前筛选结果」，底部统计与实际会下载的数量严格一致：
+按类型过滤后「只选筛选结果」，底部统计与实际会下载的数量严格一致：
 
 ![按类型过滤](docs/images/picker_filtered_mkv.png)
 
