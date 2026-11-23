@@ -19,6 +19,7 @@ _research/
 # 打包产物
 /bin/exe/
 /release/
+/release_out/
 
 # 编辑器
 .vscode/
