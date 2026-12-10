@@ -113,7 +113,12 @@ jobs:
             Write-Output "::error::可能 dlhelper.extract 没打包，百度链接被当成夸克处理"
             exit 1
           }
+          # 必须显式 exit 0：上面 `& $cli ls ...` 是故意失败的调用（为了拿 mis_105），
+          # 它的退出码留在 $LASTEXITCODE=1，会变成整个步骤的退出码。
+          # 实测：notice 明明打印了「校验通过」，步骤仍报 exit code 1。
+          # 同一个坑本文件「单元测试」步骤已经踩过一次，这里不要再踩。
           Write-Output "::notice::产物校验通过（含百度支持）"
+          exit 0
 
       - name: 压缩发布包
         shell: pwsh
