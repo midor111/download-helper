@@ -2,7 +2,7 @@
 
 夸克 / 百度网盘分享链接 → Ghost Downloader 下载任务。托盘常驻 + 命令行两套入口。
 
-交差前：`uv run pytest tests -q`（应输出 246 passed）。
+交差前：`uv run pytest tests -q`（应输出 249 passed）。
 判据用 pytest 输出的 passed/failed 计数，**不要用进程退出码**（Qt 在 Windows 上不可靠）。
 
 ## 规则表
@@ -17,6 +17,9 @@
 | 状态提示不能撒谎 | `...::TestHintTracksRunnerState` |
 | 界面与 Ghost Downloader 同风格 | 样式只写在 `theme.py` / `file_row.py` |
 | 图标必须真的接上 | `tests/test_icon.py` |
+| 新增模块必须进 spec 的 hiddenimports | `tests/test_packaging.py::TestSpecBundlesBaidu` |
+| `--help` 文案要覆盖两个网盘 | `...::TestCliDescriptionMentionsBaidu` |
+| dist 里的版本必须重新构建过 | 交差前比对 `dist/` 与源码时间（见下） |
 | 单文件不超过 20KB | `.git/hooks/pre-commit` |
 
 ## 这个项目特有的坑
@@ -65,6 +68,24 @@ been destroyed`，打包后直接崩进程且不抛 Python 异常（表现为「
 
 ### 新增模块要同步打包配置
 `dlhelper.spec` 的 `hiddenimports` 是手写清单，漏了就打不出可用的 exe。
+**漏了不会报任何错**，只会静默缺少功能，所以靠 `tests/test_packaging.py` 拦住。
+
+### dist 里的版本可能比源码老很多（真实踩过）
+`dist/` 是构建产物，改源码**不会**自动更新它。实测踩坑：dist 里的 exe 是 11-23 构建的，
+而百度支持 12-10 才加，结果源码测试全绿、发给用户的 exe 却对着百度链接回「分享不存在」。
+
+交付 exe 前必查：
+```powershell
+(Get-ChildItem dist -Recurse -Filter *.exe).LastWriteTime   # 产物时间
+(Get-ChildItem src/dlhelper -Filter *.py | Sort LastWriteTime -Desc)[0]  # 最新源码时间
+```
+产物早于源码就必须重跑 `uv run pyinstaller dlhelper.spec --noconfirm --clean`。
+验证产物**真的**带百度（别只 grep 字符串，PYZ 里是压缩的）：
+```powershell
+& dist/dl-helper/dl-helper.exe ls "https://pan.baidu.com/s/1xxxx"
+# 期望：报 errtype=mis_105（百度专用字段），而不是「分享不存在」
+& dist/dl-helper/dl-helper.exe --help   # 描述应是「夸克 / 百度网盘」
+```
 
 ### 测试不要碰用户真实目录
 配置路径一律走 `config.config_dir()`（内部读 `DLHELPER_HOME`），测试指向临时目录。

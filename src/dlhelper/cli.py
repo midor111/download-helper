@@ -445,7 +445,7 @@ def _handle_share_interactive(ref, args, *, on_folder_chosen=None):
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="dl-helper", description="夸克网盘分享解析（列文件树 / 取直链）"
+        prog="dl-helper", description="夸克 / 百度网盘分享解析（列文件树 / 取直链）"
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
