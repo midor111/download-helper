@@ -26,7 +26,51 @@ def _log(message: str) -> None:
         pass
 
 
+def _run_doctor() -> int:
+    """--doctor：自检并把结果同时写日志 + 弹消息框。
+
+    托盘是 windowed exe，没有控制台，出问题时用户只能看到一句
+    「未安装 OCR 依赖」，看不出到底缺什么（实测：模块在包里，
+    缺的是 onnxruntime 的 DLL）。这个入口让排障有据可查。
+    """
+    import io
+    from contextlib import redirect_stdout
+
+    from dlhelper.cli import cmd_doctor
+
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        code = cmd_doctor(None)
+    report = buf.getvalue()
+    _log("=== doctor ===\n" + report)
+
+    # 有控制台（比如从 cmd 里跑 dl-helper 版）就直接打印；
+    # 托盘双击启动时 stdout 是 None，只写日志 + 弹窗。
+    if sys.stdout is not None:
+        try:
+            print(report)
+        except Exception:
+            pass
+
+    try:
+        from PySide6.QtWidgets import QApplication, QMessageBox
+
+        app = QApplication.instance() or QApplication(sys.argv)
+        box = QMessageBox()
+        box.setWindowTitle("Download Helper 自检")
+        box.setText("全部可用" if code == 0 else "有组件不可用")
+        box.setDetailedText(report)
+        box.setIcon(QMessageBox.Icon.Information if code == 0 else QMessageBox.Icon.Warning)
+        box.exec()
+    except Exception as exc:  # noqa: BLE001
+        _log(f"自检弹窗失败: {exc}")
+    return code
+
+
 def main() -> int:
+    if "--doctor" in sys.argv:
+        return _run_doctor()
+
     try:
         from dlhelper.single_instance import InstanceLock, activate_existing
     except Exception as exc:  # noqa: BLE001

@@ -52,6 +52,12 @@ hiddenimports = [
     "dlhelper.single_instance",
 ]
 hiddenimports += collect_submodules("rapidocr_onnxruntime")
+# onnxruntime 的 C 扩展是 rapidocr 的运行时依赖。PyInstaller 的 hook 只按
+# 普通包处理它，实测产出的 _internal/onnxruntime 是**空目录**，
+# 于是打包后 OCR 报「未安装 OCR 依赖（No module named 'rapidocr'）」——
+# 看起来像模块没打进去，实际缺的是 onnxruntime/capi 下的 DLL。
+# 这里显式把整个 onnxruntime 目录当数据收进来，绕开 hook 的行为差异。
+hiddenimports += ["onnxruntime", "onnxruntime.capi._pybind_state"]
 
 # ---- 数据文件（图标，OCR 模型与配置）----
 # 图标必须进包：托盘与窗口运行时从 _MEIPASS/assets 读，
@@ -65,6 +71,20 @@ for package in ("rapidocr_onnxruntime",):
         datas += collect_data_files(package)
     except Exception:
         pass
+
+# onnxruntime 的 C 扩展是 rapidocr 的运行时依赖。PyInstaller 的 hook 只按普通包
+# 处理它，实测产出的 _internal/onnxruntime 是**空目录**（0 个文件），
+# 于是打包后 OCR 报「未安装 OCR 依赖（No module named 'rapidocr'）」——
+# 看起来像模块没打进去，实际缺的是 onnxruntime/capi 下的两个 DLL（其中一个 21.6MB）。
+# 这里显式把整个 onnxruntime 目录当数据收进来，绕开 hook 的行为差异。
+try:
+    _onnx_dir = Path(__import__("onnxruntime").__file__).parent
+    for _dll in _onnx_dir.rglob("*.dll"):
+        datas.append(
+            (str(_dll), str(Path("onnxruntime") / _dll.relative_to(_onnx_dir).parent))
+        )
+except Exception:
+    pass
 
 # ---- 排除：体积大户里没用的部分 ----
 excludes = [
@@ -112,7 +132,11 @@ excludes = [
 # 在 Analysis 之后按文件名剔除，比 excludes 更精确（excludes 只作用于 Python 模块）。
 _DROP_BINARY_KEYWORDS = (
     "opencv_videoio_ffmpeg",
-    "libscipy_openblas",
+    # 不要删 libscipy_openblas：它虽然叫 scipy，实际是 numpy 的 BLAS 后端，
+    # 是 numpy/_core/_multiarray_umath 的硬依赖。删掉后 numpy 直接起不来，
+    # 表现为「DLL load failed while importing _multiarray_umath」，
+    # 进而 cv2 和 rapidocr 全部 ImportError——报错说「没装 OCR 依赖」，
+    # 极具误导性（实测 2026-12-10，打包后图片识别全废）。
     "opengl32sw",
     "vulkan-1",
     "d3dcompiler",
