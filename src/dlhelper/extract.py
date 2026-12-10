@@ -214,6 +214,43 @@ def _qr_texts(path: str) -> list[str]:
         return []
 
 
+# 独立提取码：文本里没有链接时，OCR 可能只读到「pwd:rh5v」「提取码 rh5v」
+_PASSWORD_ONLY_RE = re.compile(
+    r"(?:pwd|password|提取码|密码)\s*[:：=]?\s*([A-Za-z0-9]{4,8})",
+    re.IGNORECASE,
+)
+
+
+def find_loose_password(text: str) -> str:
+    """从一段没有链接的文本里抽出提取码。
+
+    为什么要单独一个函数：extract_from_text 是「先找链接再找提取码」，
+    没有链接就整个返回空。而真实分享截图里，二维码只放链接，
+    提取码印在旁边的文字上——OCR 读到的正是这样一段「只有 pwd:rh5v」的文本，
+    于是提取码被彻底丢掉（实测 2026-12-10）。
+    """
+    if not text:
+        return ""
+    match = _PASSWORD_ONLY_RE.search(text)
+    return match.group(1) if match else ""
+
+
+def _fill_passwords_from(target: ExtractResult, donor: ExtractResult) -> None:
+    """用 donor 里的提取码补齐 target 中缺提取码的项。
+
+    典型场景：二维码解出链接（无提取码），OCR 读到「pwd:rh5v」。
+    两者是同一次识别，指向同一个分享，所以按 netdisk 对应即可。
+    只在 donor 有、target 没有时补，不覆盖已经识别到的提取码。
+    """
+    for item in target.items:
+        if item.password:
+            continue
+        for other in donor.items:
+            if other.password and other.netdisk == item.netdisk:
+                item.password = other.password
+                break
+
+
 def extract_from_image(path: str, *, source: str = "image") -> ExtractResult:
     """从图片里找出分享链接：先解二维码，再退回 OCR。
 
@@ -224,10 +261,18 @@ def extract_from_image(path: str, *, source: str = "image") -> ExtractResult:
     两条路都失败时返回可读原因，绝不抛异常。
     """
     qr_texts = _qr_texts(path)
+
+    # 两条路都要跑，不能二维码一命中就返回。
+    # 实测（2026-12-10）：真实分享截图里二维码只放链接
+    # （https://pan.baidu.com/s/1xxxx），提取码印在旁边的文字上（pwd: rh5v）。
+    # 只认二维码会得到「有链接、没提取码」，用户还得手输提取码，
+    # 而 OCR 明明已经把「pwd:rh5v」认出来了。
+    qr_result: ExtractResult | None = None
     for text in qr_texts:
         result = extract_from_text(text, source=source)
         if result.ok:
-            return result
+            qr_result = result
+            break
 
     ocr_error = ""
     ocr_text = ""
@@ -241,10 +286,26 @@ def extract_from_image(path: str, *, source: str = "image") -> ExtractResult:
         except Exception as exc:  # noqa: BLE001
             ocr_error = f"OCR 识别失败：{exc}"
 
+    ocr_result: ExtractResult | None = None
     if ocr_text.strip():
         result = extract_from_text(ocr_text, source=source)
         if result.ok:
-            return result
+            ocr_result = result
+
+    if qr_result is not None:
+        # 二维码给了链接，但提取码常在 OCR 的文字里：补上去。
+        if ocr_result is not None:
+            _fill_passwords_from(qr_result, ocr_result)
+        # OCR 那行没有链接（比如只有「pwd:rh5v」）时，ocr_result 是 None，
+        # 但提取码还在 ocr_text 里，直接扫一遍补上。
+        loose = find_loose_password(ocr_text)
+        if loose:
+            for item in qr_result.items:
+                if not item.password:
+                    item.password = loose
+        return qr_result
+    if ocr_result is not None:
+        return ocr_result
 
     reasons: list[str] = []
     if qr_texts:

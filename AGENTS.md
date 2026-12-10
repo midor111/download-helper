@@ -2,7 +2,7 @@
 
 夸克 / 百度网盘分享链接 → Ghost Downloader 下载任务。托盘常驻 + 命令行两套入口。
 
-交差前：`uv run pytest tests -q`（应输出 277 passed）。
+交差前：`uv run pytest tests -q`（应输出 285 passed）。
 判据用 pytest 输出的 passed/failed 计数，**不要用进程退出码**（Qt 在 Windows 上不可靠）。
 
 ## 规则表
@@ -17,6 +17,7 @@
 | 托盘下载链路必须真能跑通 | `tests/test_tray_download_path.py` |
 | 解析与下载必须共用 stoken | `...::TestSessionTokenIsCarriedAcrossStages` |
 | 状态提示不能撒谎 | `...::TestHintTracksRunnerState` + `tests/test_status_honesty.py` |
+| 测试夹具必须进 git（不是只在本地） | `tests/test_fixtures_committed.py` |
 | 界面与 Ghost Downloader 同风格 | 样式只写在 `theme.py` / `file_row.py` |
 | 图标必须真的接上 | `tests/test_icon.py` |
 | 新增模块必须进 spec 的 hiddenimports | `tests/test_packaging.py::TestSpecBundlesBaidu` |
@@ -129,6 +130,18 @@ been destroyed`，打包后直接崩进程且不抛 Python 异常（表现为「
 # 期望：报 errtype=mis_105（百度专用字段），而不是「分享不存在」
 & dist/dl-helper/dl-helper.exe --help   # 描述应是「夸克 / 百度网盘」
 ```
+
+### 测试夹具必须入库（本地绿、CI 红的最典型形态）
+`.gitignore` 里有 `*.png`（Typora 截图规则），新增的 `tests/assets/*.png` 会被一起忽略。
+实测事故（2026-12-10）：v0.3.2 本地 283 passed，CI 上 4 条图片测试全挂，
+报 `图片不存在：.../tests/assets/qr_quark.png`——夹具根本没进仓库，本地能过只是因为文件还在磁盘上。
+
+`.gitignore` 已放行 `!tests/assets/*.png`。新增夹具后必须确认：
+```powershell
+git ls-tree -r HEAD --name-only | Select-String 'tests/assets'   # 必须有输出
+```
+`tests/test_fixtures_committed.py` 会自动拦：扫测试源码里引用的夹具，
+要求「文件存在」且「被 git 跟踪」两件事同时成立。
 
 ### 测试不要碰用户真实目录
 配置路径一律走 `config.config_dir()`（内部读 `DLHELPER_HOME`），测试指向临时目录。

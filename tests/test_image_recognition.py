@@ -91,6 +91,44 @@ class TestImageExtractUsesQr:
         assert result.items[0].netdisk == "baidu"
         assert result.items[0].password == "k7m2"
 
+    def test_qr_link_plus_ocr_password_are_merged(self, monkeypatch, tmp_path):
+        """真实分享截图：二维码只放链接，提取码印在旁边文字上。
+
+        真实事故（2026-12-10）：二维码解出链接后代码立刻 return，
+        OCR 明明已经读到「pwd:rh5v」，提取码却被丢掉，
+        用户拿到的是「有链接但没提取码」，还得手输。
+        """
+        from dlhelper import ocr, qr
+        from dlhelper.extract import extract_from_image
+
+        monkeypatch.setattr(
+            qr,
+            "decode_qr_texts",
+            lambda path: ["https://pan.baidu.com/s/1wefrFWVGb7XtGiEtlAP2vg"],
+        )
+        monkeypatch.setattr(ocr, "ocr_image_text", lambda path: "BaiduNetdiskShare\npwd:rh5v")
+        result = extract_from_image(_png(tmp_path / "share.png"))
+
+        assert result.ok, f"没解析出链接：{result.reason}"
+        assert result.items[0].key == "1wefrFWVGb7XtGiEtlAP2vg"
+        assert result.items[0].password == "rh5v", (
+            f"提取码没从 OCR 合并过来，实际 {result.items[0].password!r}"
+        )
+
+    def test_loose_password_extraction(self):
+        """OCR 只读到提取码、没有链接时，也要能抽出来。"""
+        from dlhelper.extract import find_loose_password
+
+        cases = {
+            "pwd:rh5v": "rh5v",
+            "pwd: rh5v": "rh5v",
+            "提取码：ab12": "ab12",
+            "密码 k7m2": "k7m2",
+            "这里没有提取码": "",
+        }
+        for text, expected in cases.items():
+            assert find_loose_password(text) == expected, f"{text!r} 抽出的是 {find_loose_password(text)!r}"
+
     def test_reason_mentions_qr_when_qr_has_no_link(self, monkeypatch, tmp_path):
         """二维码内容是别的网址时，要能说清是二维码里没有网盘链接。"""
         from dlhelper import ocr, qr
