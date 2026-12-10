@@ -37,6 +37,8 @@ Thumbs.db
 !docs/images/*.png
 !assets/*.png
 !assets/*/*.png
+# 测试夹具：测试要用它，没有它 CI 直接失败（本地能过是因为本地文件还在）
+!tests/assets/*.png
 
 # 脚本调试留下的备份，不要入库
 *.bak
