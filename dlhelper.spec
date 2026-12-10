@@ -32,6 +32,8 @@ hiddenimports = [
     "dlhelper.cli",
     "dlhelper.flow",
     "dlhelper.client_factory",
+    "dlhelper.credential_store",
+    "dlhelper.commands_ops",
     "dlhelper.quark",
     "dlhelper.baidu",
     "dlhelper.baidu_parse",

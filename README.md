@@ -181,9 +181,56 @@ uv run pyinstaller dlhelper.spec --noconfirm --clean
 | 项 | 位置 / 变量 |
 |---|---|
 | ghd 路径 | 环境变量 `DLHELPER_GHD`，或自动探测 |
+| 百度登录态（可选） | `DLHELPER_BAIDU_BDUSS` + `DLHELPER_BAIDU_STOKEN` |
 | 下载账本 | `.dlhelper/ledger.json` |
 | 界面偏好 | `~/.dlhelper/ui.json` |
 | 托盘日志 | `~/.dlhelper/tray.log` |
+
+### 百度网盘：什么时候需要配、怎么配
+
+**不配也能用**，分界线很清楚：
+
+| 场景 | 不配凭证 | 配了凭证 |
+|---|---|---|
+| 夸克分享（任意大小） | ✅ | ✅ |
+| 百度分享 ≤ 约 48MB | ✅ | ✅ |
+| 百度分享 > 约 50MB | ❌ 报「未签发直链」 | ✅ 转存后取链 |
+
+大文件走的是「转存到你自己的网盘再取链」，所以需要你的登录态。
+**这两个值等同于你的百度账号密码，只存在你自己的环境变量里**，
+本程序不写盘、不上传、不写日志。
+
+**配置方法（一条命令）**：
+
+```powershell
+# 托盘版（在解压目录里）
+.\DownloadHelper.exe --login
+
+# 或者命令行版
+.\dl-helper.exe login
+```
+
+按提示粘贴两个值即可。程序会**当场验证登录态**是否真的完整
+（能取到 bdstoken 才算通过），然后写进你的用户环境变量。
+
+**取这两个值**：浏览器登录 [pan.baidu.com](https://pan.baidu.com) → 按 `F12` →
+`Application`（Chrome/Edge）→ 左侧 `Cookies` → `https://pan.baidu.com` →
+在列表里找 `BDUSS` 和 `STOKEN` 两行，复制 `Value` 列的内容。
+
+也可以手动设（不推荐，值太长容易出错）：
+
+```powershell
+[Environment]::SetEnvironmentVariable('DLHELPER_BAIDU_BDUSS', '粘贴BDUSS', 'User')
+[Environment]::SetEnvironmentVariable('DLHELPER_BAIDU_STOKEN', '粘贴STOKEN', 'User')
+```
+
+配好后自检一下：
+
+```powershell
+DownloadHelper.exe --doctor    # 逐项报告 二维码 / OCR / 下载器 是否可用
+```
+
+想取消配置就删掉这两个变量（值设为空字符串亦可）。
 
 ghd 的并发上限、默认下载目录直接从 Ghost Downloader 的
 `%LOCALAPPDATA%GhostDownloaderUserConfig.json` 读取，跟着你的设置走。
@@ -199,17 +246,24 @@ uv run python tools/verify/verify_m1.py    # 联网：验证直链可下载
 
 ```
 src/dlhelper/
-  models.py      RemoteFile / ShareInfo / FileTree
-  errors.py      分层异常
-  quark.py       解析层：token → detail → preview/download
-  ghd.py         Ghost Downloader 适配（含配置读取）
-  downloader.py  调度：账本去重、轮询、失败重推
-  extract.py     从文本/图片提取链接与提取码
-  ocr.py         RapidOCR 封装
-  picker.py      图形勾选窗口
-  cli_picker.py  终端勾选
-  tray.py        托盘与剪贴板监听
-  cli.py         命令行入口
+  models.py          RemoteFile / ShareInfo / FileTree
+  errors.py          分层异常
+  quark.py           夸克解析：token → detail → preview/download
+  baidu.py           百度解析：wxlist → tplconfig → sharedownload
+  baidu_parse.py     百度的纯函数（seckey / sign / 链接解析）
+  baidu_transfer.py  百度转存 + filemetas 取链（大文件走这条）
+  client_factory.py  按链接选解析器
+  flow.py            解析 → 勾选 → 下载 的流程编排
+  ghd.py             Ghost Downloader 适配（含配置读取）
+  downloader.py      调度：账本去重、轮询、失败重推
+  extract.py         从文本/图片提取链接与提取码
+  qr.py              二维码解码（先于 OCR）
+  ocr.py             RapidOCR 封装
+  picker.py          图形勾选窗口
+  cli_picker.py      终端勾选
+  tray.py            托盘与剪贴板监听
+  main_window.py     主窗口
+  cli.py             命令行入口（含 doctor 自检）
 docs/
   architecture.md              结构、线程模型、模块职责
   decisions-quark.md / decisions-baidu.md 实测事实
@@ -220,11 +274,16 @@ tools/
 
 ## 已知限制
 
-- 仅支持夸克网盘。
+- **支持夸克与百度两种分享链接**，其他网盘（阿里、115、天翼等）不支持。
+- **百度大文件需要配登录态**（见上面「百度网盘：什么时候需要配」）。不配只能下
+  ≤ 约 48MB 的文件。
+- **百度免费账号下载很慢**：约 100–300 KB/s，建议并发 1、单次分片 ≤5MB。
+  3.8GB 的文件要数小时。这是百度的限速策略，不是本程序能改的。
 - 归档文件（`.rar`/`.7z`）走 H5 路径尚未用真实样本验证，
   按 fid 签发、与文件类型无关，风险较低。
-- 加密分享（提取码）的完整链路待更多样本验证。
 - 依赖 Ghost Downloader；如果它改了 `ghd` 的 JSON 协议，适配层需要同步。
+- 命令行版 `dl-helper.exe` **不含 OCR**（控制体积），图片识别请用托盘版。
+  跑 `doctor` 会明确报出来，不会假装可用。
 
 ## 说明
 

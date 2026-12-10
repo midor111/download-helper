@@ -67,9 +67,98 @@ def _run_doctor() -> int:
     return code
 
 
+def _run_login() -> int:
+    """--login：配置百度登录态。
+
+    托盘是无控制台程序，不能靠 input() 读输入。
+    这里弹一个简单对话框收两个值，验证后写环境变量。
+    """
+    try:
+        from PySide6.QtWidgets import (
+            QApplication,
+            QDialog,
+            QDialogButtonBox,
+            QFormLayout,
+            QLabel,
+            QLineEdit,
+            QMessageBox,
+            QVBoxLayout,
+        )
+
+        from dlhelper.baidu import _normalize_bduss, _normalize_cookie_value
+        from dlhelper.credential_store import save_baidu_login, verify_baidu_login
+
+        app = QApplication.instance() or QApplication(sys.argv)
+        dialog = QDialog()
+        dialog.setWindowTitle("配置百度登录态")
+        dialog.resize(560, 260)
+
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(
+            QLabel(
+                "百度大文件（>50MB）需要你的登录态。\n\n"
+                "取法：浏览器登录 pan.baidu.com → F12 → Application → "
+                "Cookies → https://pan.baidu.com\n"
+                "找到 BDUSS 和 STOKEN 两行，复制 Value 列。\n\n"
+                "值只存在你的电脑里，本程序不上传、不写日志。"
+            )
+        )
+
+        form = QFormLayout()
+        bduss_edit = QLineEdit()
+        bduss_edit.setPlaceholderText("粘贴 BDUSS")
+        stoken_edit = QLineEdit()
+        stoken_edit.setPlaceholderText("粘贴 STOKEN")
+        form.addRow("BDUSS：", bduss_edit)
+        form.addRow("STOKEN：", stoken_edit)
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return 0
+
+        bduss = _normalize_bduss(bduss_edit.text())
+        stoken = _normalize_cookie_value(stoken_edit.text(), "STOKEN")
+        if not bduss or not stoken:
+            QMessageBox.warning(None, "两个值都要填", "BDUSS 和 STOKEN 都不能空。")
+            return 2
+
+        ok, message = verify_baidu_login(bduss, stoken)
+        if not ok:
+            QMessageBox.warning(
+                None,
+                "验证没通过",
+                f"{message}\n\n可能是 cookie 复制不全或已过期。仍要写入吗？",
+            )
+
+        saved, save_message = save_baidu_login(bduss, stoken)
+        if not saved:
+            QMessageBox.critical(None, "写入失败", save_message)
+            return 1
+
+        QMessageBox.information(
+            None,
+            "完成",
+            "已保存。\n\n新开的程序会自动读到；已经开着的需要重启一次。",
+        )
+        _log("百度登录态已配置")
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        _log(f"login 失败: {exc}")
+        return 1
+
+
 def main() -> int:
     if "--doctor" in sys.argv:
         return _run_doctor()
+    if "--login" in sys.argv:
+        return _run_login()
 
     try:
         from dlhelper.single_instance import InstanceLock, activate_existing

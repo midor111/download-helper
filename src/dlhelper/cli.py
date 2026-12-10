@@ -350,58 +350,8 @@ from .flow import (  # noqa: E402
 
 
 
-def cmd_doctor(_args: argparse.Namespace) -> int:
-    """自检：确认打包产物里 OCR / 二维码 / 下载器 是否真的可用。
-
-    为什么需要它：打包后的 exe 报「未安装 OCR 依赖」时，从报错根本看不出
-    是模块缺失还是 DLL 缺失（实测两者都表现为 ImportError）。
-    doctor 会把每一层的真实状态打出来，一眼定位。
-    """
-    import platform
-
-    print(f"Python  : {platform.python_version()}")
-    print(f"打包态  : {'是（frozen）' if getattr(sys, 'frozen', False) else '否（源码运行）'}")
-    print("-" * 60)
-
-    ok = True
-
-    # 二维码：依赖 cv2
-    try:
-        from .qr import decode_qr_texts  # noqa: F401
-
-        import cv2
-
-        print(f"[OK]   二维码  cv2 {cv2.__version__}")
-    except Exception as exc:  # noqa: BLE001
-        ok = False
-        print(f"[FAIL] 二维码  {type(exc).__name__}: {exc}")
-
-    # OCR：需要 rapidocr + onnxruntime 的 DLL
-    try:
-        from .ocr import _load_engine
-
-        _load_engine()
-        import onnxruntime
-
-        print(f"[OK]   OCR     onnxruntime {onnxruntime.__version__}")
-    except Exception as exc:  # noqa: BLE001
-        ok = False
-        print(f"[FAIL] OCR     {type(exc).__name__}: {exc}")
-
-    # 下载器
-    try:
-        from .ghd import find_ghd
-
-        path = find_ghd()
-        print(f"[OK]   下载器  {path}")
-    except Exception as exc:  # noqa: BLE001
-        ok = False
-        print(f"[FAIL] 下载器  {type(exc).__name__}: {exc}")
-
-    print("-" * 60)
-    print("全部可用" if ok else "有组件不可用，见上面的 [FAIL]")
-    return 0 if ok else 1
-
+# 运维类命令拆到 commands_ops.py（单文件 20KB 上限）。
+from .commands_ops import cmd_doctor, cmd_login  # noqa: E402
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -418,10 +368,16 @@ def build_parser() -> argparse.ArgumentParser:
         ("get", cmd_get, "解析并推送到 Ghost Downloader 下载"),
         ("pick", cmd_pick, "图形界面勾选文件后下载"),
         ("tray", cmd_tray, "常驻托盘，复制链接自动处理"),
+        ("login", cmd_login, "配置百度登录态（大文件需要）"),
         ("doctor", cmd_doctor, "自检：OCR / 二维码 / 下载器是否可用"),
     ):
         p = sub.add_parser(name, help=help_text)
         if name == "doctor":
+            p.set_defaults(func=func)
+            continue
+        if name == "login":
+            p.add_argument("--bduss", default="", help="BDUSS 值或整段 Cookie；不给则交互输入")
+            p.add_argument("--stoken", default="", help="STOKEN 值；不给则交互输入")
             p.set_defaults(func=func)
             continue
         if name == "tray":
