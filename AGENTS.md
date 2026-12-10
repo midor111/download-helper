@@ -1,8 +1,8 @@
 # AGENTS.md
 
-夸克网盘分享链接 → Ghost Downloader 下载任务。托盘常驻 + 命令行两套入口。
+夸克 / 百度网盘分享链接 → Ghost Downloader 下载任务。托盘常驻 + 命令行两套入口。
 
-交差前：`uv run pytest tests -q`（应输出 182 passed）。
+交差前：`uv run pytest tests -q`（应输出 246 passed）。
 判据用 pytest 输出的 passed/failed 计数，**不要用进程退出码**（Qt 在 Windows 上不可靠）。
 
 ## 规则表
@@ -46,6 +46,19 @@ been destroyed`，打包后直接崩进程且不抛 Python 异常（表现为「
 ### 夸克：4 位数字是合法提取码
 别把 `2023` 当成年份过滤。排除规则是「纯数字且长度 > 4」。
 
+### 百度：三个 query 缺一个就 9019
+`/share/wxlist` 少 `channel/version/clienttype/web` 任何一个，整体回 `errno=9019 need verify`，
+看着像风控其实是参数不全。`sharedownload` 的 `clienttype` 只能 0 或省略，填 12/8 直接被拦。
+
+### 百度：完全不带 Cookie 也会 9019
+必须先 `GET pan.baidu.com` 拿一份匿名 Cookie（BAIDUID 等）再发请求，否则一律被拦。
+这条是「百度能免登录解析」成立的原因，`BaiduClient._ensure_anon_cookie()` 负责。
+
+### 百度：大文件不给直链，与登录无关
+约 50MB 以上的分享文件，`sharedownload` 只回加密串（`errno=0` 但 `list` 是 base64）。
+转存能成（`/share/transfer` + `path=/`，需 BDUSS+STOKEN），但从自己网盘取链会被
+非会员权限挡住（`errno=31021`）。所以大文件对免费账号就是走不通，不要试图「优化」它。
+
 ### 状态提示要跟着真实状态收敛
 提示读的是 `runner.busy`，而任务结束不会主动通知界面。定时器兜底 + 订阅
 `started/finished/failed` 两个都要有，否则任务早结束了提示还挂着。
@@ -54,14 +67,14 @@ been destroyed`，打包后直接崩进程且不抛 Python 异常（表现为「
 `dlhelper.spec` 的 `hiddenimports` 是手写清单，漏了就打不出可用的 exe。
 
 ### 测试不要碰用户真实目录
-配置路径一律读 `DLHELPER_HOME`（见 `picker._config_file`），测试指向临时目录。
+配置路径一律走 `config.config_dir()`（内部读 `DLHELPER_HOME`），测试指向临时目录。
 
 ### 装 pyside6-essentials 而不是 pyside6
 完整包带 webengine（125MB），本项目用不到，实测容易卡在下载。
 
 ## 改代码前
 
-- **改解析逻辑**：先读 `docs/decisions-download-helper.md`（每条行为都有 F 编号实测依据），
+- **改解析逻辑**：先读 `docs/decisions-quark.md` 或 `docs/decisions-baidu.md`（每条行为都有 F 编号实测依据），
   改完用 `tools/probes/` 重新验证。
 - **写新函数 / 新规则前**：先搜项目里有没有现成的，不要重复定义。
 - **新增回归测试**：必须证明它会失败——注入 bug → 测试 FAILED → 恢复 → PASSED。
@@ -73,6 +86,6 @@ been destroyed`，打包后直接崩进程且不抛 Python 异常（表现为「
 - `src/dlhelper/` 源码；`tray_main.py` 托盘入口，`main.py` 命令行入口
 - `tests/` 只放**离线**测试（不联网）
 - `tools/probes/` 接口探针（需联网）；`tools/verify/` 端到端验证与截图
-- `docs/architecture.md` 结构；`docs/decisions-download-helper.md` 实测事实；`docs/images/` 截图
+- `docs/architecture.md` 结构；`docs/decisions-quark.md` / `docs/decisions-baidu.md` 实测事实；`docs/images/` 截图
 - `assets/icon.ico` 应用图标（含 16~256 各档）；改图标跑 `tools/make_icon.py` 重新生成，
   不要手改 png。托盘与窗口都走 `tray.app_icon()`，缺资源时退回代码绘制。

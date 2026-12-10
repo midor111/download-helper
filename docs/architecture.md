@@ -1,6 +1,6 @@
 # 架构
 
-> 接口行为的实测依据见 `docs/decisions-download-helper.md`（F 编号）。
+> 接口行为的实测依据见 `docs/decisions-quark.md` 与 `docs/decisions-baidu.md`（F 编号）。
 > 本文只讲结构：谁负责什么、为什么这么切。
 
 ## 核心结论：不需要账号、不需要会员、不需要转存
@@ -79,5 +79,5 @@ downloader.py Ledger 去重 → 提交 → 轮询 → 重试 → 汇总
 
 M1 解析层 → M2 下载器集成 → M3 勾选界面 → M4 托盘与 OCR → M5 打包发布，均已完成。
 每个阶段的验收结论已固化为 `tests/` 里的用例，不再单独留档；
-过程中发现的接口事实并入了 `docs/decisions-download-helper.md`，
+过程中发现的接口事实并入了 `docs/decisions-quark.md` 与 `docs/decisions-baidu.md`，
 实现陷阱并入了 `AGENTS.md`。

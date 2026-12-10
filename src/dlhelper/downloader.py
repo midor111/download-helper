@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
+from .config import config_dir
 from .ghd import (
     ST_COMPLETED,
     ST_FAILED,
@@ -98,11 +99,7 @@ def default_ledger_path() -> Path:
     表现为「同一个文件被重复下载」。
     DLHELPER_HOME 覆盖与界面配置保持一致，测试不会污染真实目录。
     """
-    import os
-
-    override = os.environ.get("DLHELPER_HOME")
-    base = Path(override) if override else Path.home() / ".dlhelper"
-    return base / "ledger.json"
+    return config_dir() / "ledger.json"
 
 
 _INVALID_CHARS = '<>:"/\\|?*'

@@ -33,7 +33,7 @@ uv run pytest tests/test_picker.py -q
 
 ## 改解析逻辑前先看这里
 
-`docs/decisions-download-helper.md` 记录每条接口行为的实测依据（F 编号）。
+`docs/decisions-quark.md` 与 `docs/decisions-baidu.md` 记录每条接口行为的实测依据（F 编号）。
 夸克没有公开文档，结论都来自真实请求。改 `quark.py` 前先读，
 改完用下面的探针重新验证。
 
@@ -55,5 +55,5 @@ uv run pytest tests/test_picker.py -q
 ## 提交约定
 
 - 提交信息用中文或英文均可，说清改了什么、为什么。
-- 涉及接口行为的改动，同步更新 `docs/decisions-download-helper.md`。
+- 涉及接口行为的改动，同步更新对应的 `docs/decisions-*.md`。
 - 新增功能请带测试。

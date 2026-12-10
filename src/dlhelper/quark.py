@@ -1,6 +1,6 @@
 """夸克网盘分享解析客户端。
 
-实测依据见 docs/decisions-download-helper.md 的 F11~F19：
+实测依据见 docs/decisions-quark.md 的 F11~F20：
 - token    : POST /share/sharepage/token      拿 stoken（提取码在 passcode 字段）
 - detail   : GET  /share/sharepage/detail     列目录，_size 上限 100，空列表即结束
 - download : POST /file/download              小文件直链；>10MiB 返回 23018

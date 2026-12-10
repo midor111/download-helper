@@ -212,7 +212,7 @@ src/dlhelper/
   cli.py         命令行入口
 docs/
   architecture.md              结构、线程模型、模块职责
-  decisions-download-helper.md 实测事实与决策
+  decisions-quark.md / decisions-baidu.md 实测事实
 tools/
   probes/   接口行为探针（需联网）
   verify/   端到端验证与截图

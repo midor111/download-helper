@@ -14,10 +14,10 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer
+from .config import config_dir
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -285,8 +285,7 @@ def _config_file() -> Path:
 
     支持环境变量覆盖，测试时指向临时目录，避免污染真实配置。
     """
-    override = os.environ.get("DLHELPER_HOME")
-    base = Path(override) if override else Path.home() / ".dlhelper"
+    base = config_dir()
     base.mkdir(parents=True, exist_ok=True)
     return base / "ui.json"
 

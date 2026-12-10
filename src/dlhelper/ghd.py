@@ -96,7 +96,6 @@ ST_RUNNING = "running"
 ST_PAUSED = "paused"
 ST_COMPLETED = "completed"
 ST_FAILED = "failed"
-ACTIVE_STATES = frozenset({ST_WAITING, ST_RUNNING})
 TERMINAL_STATES = frozenset({ST_COMPLETED, ST_FAILED})
 
 
@@ -137,17 +136,6 @@ class Task:
             error=payload.get("error") or None,
         )
 
-    @property
-    def is_done(self) -> bool:
-        return self.status == ST_COMPLETED
-
-    @property
-    def is_failed(self) -> bool:
-        return self.status == ST_FAILED
-
-    @property
-    def is_active(self) -> bool:
-        return self.status in ACTIVE_STATES
 
 
 @dataclass(slots=True)
@@ -235,18 +223,6 @@ class GhostDownloader:
         """查单个任务。"""
         result = self._run(["task", task_id]) or {}
         return Task.from_json(result)
-
-    def active_count(self) -> int:
-        """正在占用并发槽位的任务数（running + waiting）。"""
-        return len(self.tasks(ST_RUNNING)) + len(self.tasks(ST_WAITING))
-
-    def running_count(self) -> int:
-        """真正在跑的任务数；可用来推断并发上限是否已满。"""
-        return len(self.tasks(ST_RUNNING))
-
-    def find_by_name(self, name: str) -> list[Task]:
-        """按文件名找任务，用于去重。"""
-        return [t for t in self.tasks() if t.name == name]
 
     # ---------- 提交 ----------
 
