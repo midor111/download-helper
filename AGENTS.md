@@ -119,7 +119,8 @@ errno=2 不是失败、速度上限。改这块先读那份。
 
 - `src/dlhelper/` 源码；`tray_main.py` 托盘入口，`main.py` 命令行入口
 - `tests/` 只放**离线**测试（不联网）
-- `tools/probes/` 接口探针（需联网）；`tools/verify/` 端到端验证与截图
+- `tools/probes/` 接口探针（需联网）；`tools/verify/` 端到端验证、截图与 prove-it 脚本
+  （`screenshot_*.py` 出截图，`prove_*.py` 注入 bug 验证测试有效）
 - `docs/architecture.md` 结构；`docs/decisions-quark.md` / `docs/decisions-baidu.md` 实测事实；`docs/images/` 截图
 - `assets/icon.ico` 应用图标（含 16~256 各档）；改图标跑 `tools/make_icon.py` 重新生成，
   不要手改 png。托盘与窗口都走 `tray.app_icon()`，缺资源时退回代码绘制。
