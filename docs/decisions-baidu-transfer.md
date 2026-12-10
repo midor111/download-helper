@@ -145,14 +145,42 @@ rand = SHA1( SHA1(BDUSS) + uid + "ebrcUYiuxaZv2XGu7YKYKxUrqfnOfpDF" + time + dev
 当时记录的是 `error_code=31066`，而 31066 = file does not exist → **路径传错**，不是权限问题。
 注意：转存返回的 `to` 字段才是正确 path；文件名含特殊字符要 URL 编码；必须带 `devuid/rand/time`。
 
-### F50. 当前可行的能力边界（**已修正**）
+### F51. 大文件取链**已实测打通**（2026-12-10 第五轮，真实 BDUSS+STOKEN）
+用真实凭证实测 158MB 文件（`/高清电子版-Effective Java（中文版第3版）.rar`）：
+
+```
+POST /api/filemetas   body: target=["/高清...rar"]   -> errno=0, info[0].errno=0
+                                                       -> dlink 长度 294
+GET  同 URL  fsids=[727133082838806]                 -> errno=0，同一个 dlink
+GET  dlink（跟随 302，Range: bytes=0-1048575）
+     -> 206, 收到 1048576 字节
+     -> Content-Range: bytes 0-1048575/165851472
+     -> 最终 host: xafj-ct10-2.baidupcs.com
+```
+
+→ **两种参数形态都成功**（POST+body 路径、GET+query fs_id），拿到的 dlink 完全一致。
+→ **206 + 完整 Content-Range 说明这条直链真实可下载，不只是「取到了地址」。**
+→ F48/F50 里「大文件被非会员权限挡住」的结论**彻底推翻**。
+   31021/31066 确实是参数传错（fs_id 递给了要路径的 target）导致的。
+
+### F52. 转存时的两个真坑（实测）
+1. **`/disk/home` 会 302 到 `/disk/main?from=homeFlow`**，这是站内跳转不是掉登录态。
+   旧代码只看 `status_code == 302` 就抛「没登录」，把整条转存路径挡死。
+   正确判断：跟随跳转后看最终 URL 有没有 `passport`。
+2. **302 的响应体是空的**，sign1/sign3 在跳转后的页面里。必须用
+   `follow_redirects=True` 的客户端取。新版页面可能已没有 sign，此时
+   **不带 sign/timestamp 也能转存成功**（实测），不要传空串。
+3. `errno=2 message=文件已存在` 不是失败：之前转存过同一文件就会这么回。
+   文件已在网盘根目录，直接用文件名拼路径取链即可。
+
+### F50. 当前可行的能力边界（**最终修正**）
 | 文件大小 | 匿名 | BDUSS | BDUSS+STOKEN |
 |---|---|---|---|
 | ≤ ~48MB | ❌ 链过期 | ✅ 实测 206 | ✅ |
-| 大文件 | ❌ ENC | ❌ ENC | 转存 ✅；**取链未验证**（原判「被限」已推翻） |
+| 大文件 | ❌ ENC | ❌ ENC | ✅ **转存 + filemetas 取链，实测 206** |
 
-→ 「中小文件配上 BDUSS 就能下」**成立，实测过**。
-→ 「大文件也能下」**结论不明**：原来说的「非会员接口权限挡住」是误判（31021 是网络错误）。
-   真正的卡点是取链接口/参数形态，需带 BDUSS+STOKEN 实测修正后的 filemetas 或 locatedownload 才能定论。
-→ **免费账号唯一确定存在的限制是速度**（约 100–300 KB/s，并发须为 1，分片 ≤5MB，
-   超了回 `errno=31326`）。3.8GB 在此速度下要 4–10 小时。这是百度侧策略，不是「下不了」。
+→ **「大文件配上 BDUSS+STOKEN 就能下」成立，已实测**（158MB 真下到字节）。
+→ 走的是 `/share/transfer` + `/api/filemetas`，不是 locatedownload。
+→ **剩余限制只有速度**：免费账号约 100–300 KB/s，并发须为 1，单次 Range ≤5MB
+   （超了回 `errno=31326`）。3.8GB 在此速度下要 4–10 小时。
+   这是「慢」，不是「下不了」。

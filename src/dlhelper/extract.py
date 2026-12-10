@@ -10,7 +10,7 @@
 设计取舍：
 - 同时识别 pan.quark.cn/s/<key> 与 pan.baidu.com/s/1<surl>，不猜其他网盘。
 - 提取码必须邻近链接（同一行或紧邻的上下文），否则可能抓到无关数字。
-- 图片走 OCR，OCR 失败不抛异常，返回空结果并给出原因。
+- 图片先解二维码，再退回 OCR；两条都失败不抛异常，返回空结果并给出原因。
 """
 
 from __future__ import annotations
@@ -202,25 +202,63 @@ def extract_from_text(text: str, *, source: str = "text") -> ExtractResult:
     return ExtractResult(items=items, raw_text=text[:200])
 
 
+def _qr_texts(path: str) -> list[str]:
+    """解二维码，任何失败都当成「没有二维码」。"""
+    try:
+        from .qr import decode_qr_texts
+    except ImportError:   # 精简版没带 OpenCV
+        return []
+    try:
+        return decode_qr_texts(path)
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def extract_from_image(path: str, *, source: str = "image") -> ExtractResult:
-    """从图片里 OCR 出链接。OCR 不可用时返回明确原因，不抛异常。"""
+    """从图片里找出分享链接：先解二维码，再退回 OCR。
+
+    顺序有依据（真实事故 2026-12-10）：用户选了一张分享截图，
+    图里是二维码。只跑 OCR 时二维码被当成黑白方块，识别结果是一串乱码，
+    界面看起来就是「点了没反应」。二维码本身 0.03 秒就能解出链接。
+
+    两条路都失败时返回可读原因，绝不抛异常。
+    """
+    qr_texts = []
+    for text in qr_texts:
+        result = extract_from_text(text, source=source)
+        if result.ok:
+            return result
+
+    ocr_error = ""
+    ocr_text = ""
     try:
         from .ocr import ocr_image_text
     except ImportError as exc:
-        return ExtractResult(reason=f"OCR 模块不可用：{exc}")
+        ocr_error = f"OCR 模块不可用：{exc}"
+    else:
+        try:
+            ocr_text = ocr_image_text(path)
+        except Exception as exc:  # noqa: BLE001
+            ocr_error = f"OCR 识别失败：{exc}"
 
-    try:
-        text = ocr_image_text(path)
-    except Exception as exc:  # noqa: BLE001
-        return ExtractResult(reason=f"OCR 识别失败：{exc}")
+    if ocr_text.strip():
+        result = extract_from_text(ocr_text, source=source)
+        if result.ok:
+            return result
 
-    if not text or not text.strip():
-        return ExtractResult(reason="图片里没有识别到文字")
-
-    result = extract_from_text(text, source=source)
-    if not result.ok:
-        result.reason = f"图片识别到文字，但其中没有夸克分享链接。识别内容：{text[:120]}"
-    return result
+    reasons: list[str] = []
+    if qr_texts:
+        shown = " / ".join(t[:60] for t in qr_texts[:2])
+        reasons.append(f"二维码内容里没有网盘分享链接：{shown}")
+    if ocr_error:
+        reasons.append(ocr_error)
+    if ocr_text.strip():
+        reasons.append(f"图片识别到文字，但其中没有网盘分享链接。识别内容：{ocr_text[:120]}")
+    elif not ocr_error:
+        reasons.append("图片里既没有可解码的二维码，也没有识别到文字")
+    if not reasons:
+        reasons.append("图片里没有找到网盘分享链接")
+    return ExtractResult(reason="；".join(reasons), raw_text=ocr_text[:200])
 
 
 def extract_from_clipboard() -> ExtractResult:
@@ -248,3 +286,4 @@ def extract_from_clipboard() -> ExtractResult:
 
     text = clipboard.text() or ""
     return extract_from_text(text, source="clipboard")
+

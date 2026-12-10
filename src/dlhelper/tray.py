@@ -327,12 +327,14 @@ class TrayApp(QObject):
     # ---------- 图片 ----------
 
     def _pick_image(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            None, "选择包含分享链接的图片", "",
-            "图片 (*.png *.jpg *.jpeg *.webp *.bmp)",
-        )
-        if path:
-            self.handle_image(path)
+        """托盘菜单里的选图。非模态，且识别在后台跑。"""
+        from .picker import ImagePicker
+
+        picker = getattr(self, "_image_picker", None)
+        if picker is None:
+            picker = ImagePicker(None)
+            self._image_picker = picker
+        picker.pick(lambda path: self.handle_image(path) if path else None)
 
     def _on_files_dropped(self, paths: list) -> None:
         """处理拖到托盘上的文件：图片走 OCR，文本文件读内容找链接，链接文件直接当链接。"""
@@ -355,16 +357,42 @@ class TrayApp(QObject):
                     for ref in result.items:
                         self._dispatch(ref)
                 else:
+                    self.set_status(f"没有找到链接：{result.reason}")
                     self.notify("没有找到链接", f"{path.name}：{result.reason}")
                 continue
+            self.set_status(f"不支持的文件：{path.name}（支持图片与文本）")
             self.notify("不支持的文件", f"{path.name}（支持图片与文本）")
 
     def handle_image(self, path: str) -> None:
-        self.notify("正在识别图片…", Path(path).name)
-        result = ex.extract_from_image(path)
+        """识别图片里的分享链接。
+
+        必须立刻给反馈、并且把识别放进后台（真实事故 2026-12-10）：
+        OCR 首次加载引擎要 1~2 秒，主线程里同步跑这段时间界面完全不动，
+        用户看到的「点了没反应」就是这么来的。识别结果再回主线程分派。
+        """
+        name = Path(path).name
+        self.set_status(f"正在识别图片：{name}")
+        self.notify("正在识别图片…", name)
+
+        def work() -> None:
+            result = ex.extract_from_image(path)
+            self.after(lambda: self._finish_image(path, result))
+
+        runner = getattr(self, "runner", None)
+        if runner is None:
+            # 没有后台执行器（测试/纯脚本）时退化成同步，行为不变
+            work()
+            return
+        runner.submit(f"识别图片 {name}", work)
+
+    def _finish_image(self, path: str, result) -> None:
+        """主线程：把识别结果报到界面并分派。"""
+        name = Path(path).name
         if not result.ok:
+            self.set_status(f"图片识别失败：{result.reason}")
             self.notify("识别失败", result.reason)
             return
+        self.set_status(f"已从图片识别到 {len(result.items)} 个链接")
         for ref in result.items:
             self._dispatch(ref)
 

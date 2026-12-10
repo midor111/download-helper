@@ -280,6 +280,47 @@ class FilePickerDialog(QDialog):
 
 # ---------- 输出目录记忆 ----------
 
+class ImagePicker:
+    """选一张图片，回调把路径交回来。
+
+    为什么不用 QFileDialog 的静态取文件方法（真实事故 2026-12-10）：
+    那个静态方法是**模态**的，项目规则本来也禁止模态对话框。
+    用户在窗口里点「从图片识别…」，模态框压在窗口上，选完图后
+    回调又是在模态事件循环里跑，识别一慢界面就像死掉一样。
+    改成内存文件选择器：非模态、不阻塞事件循环、可测试。
+    """
+
+    FILTER = "图片 (*.png *.jpg *.jpeg *.webp *.bmp)"
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        self.parent = parent
+        self._dialog = None   # 保持引用，否则窗口会被 Python 回收后闪退
+
+    def pick(self, on_done) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        dialog = QFileDialog(self.parent)
+        dialog.setWindowTitle("选择含分享链接的图片")
+        dialog.setNameFilter(self.FILTER)
+        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
+        dialog.setOption(QFileDialog.Option.DontUseNativeDialog, True)
+        dialog.finished.connect(lambda code: self._on_finished(code, on_done))
+        self._dialog = dialog
+        dialog.show()
+
+    def _on_finished(self, code: int, on_done) -> None:
+        dialog = self._dialog
+        self._dialog = None
+        paths: list[str] = []
+        try:
+            if code:
+                paths = [p for p in dialog.selectedFiles() if p]
+        except (RuntimeError, AttributeError):
+            paths = []
+        on_done(paths[0] if paths else "")
+
+
 def _config_file() -> Path:
     """界面配置路径。
 

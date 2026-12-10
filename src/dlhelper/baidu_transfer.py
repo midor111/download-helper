@@ -79,19 +79,46 @@ class TransferMixin:
     # ---------- 签名与 token ----------
 
     def _panhome_sign(self) -> tuple[str, str]:
-        """从 /disk/home 抽 sign1/sign3/timestamp 并算出签名。"""
-        response = self._http.get(
+        """从网盘首页抽 sign1/sign3/timestamp 并算出签名。
+
+        两个实测坑（2026-12-10，真实 BDUSS+STOKEN）：
+        1. 登录正常时 /disk/home 也会 **302 到 /disk/main?from=homeFlow**（站内跳转）。
+           只看状态码会把「登录正常」误判成「没登录」，把整条转存路径挡死。
+        2. 302 的响应体是空的，sign 在跳转后的页面里。所以必须跟随跳转，
+           且用 `_browse`（follow_redirects=True）而不是 `_http`。
+
+        sign 在新版页面里可能已经不存在（百度改版频繁）。取不到时返回空签名，
+        由调用方按「不带 sign」的方式请求——实测转存本身并不强制要 sign。
+        """
+        response = self._browse.get(
             PANHOME_URL,
             headers={"User-Agent": PANHOME_UA, "Cookie": self._cookie_header()},
         )
-        if response.status_code == 302:
+        # 掉登录态有两种表现，都要认：
+        #   1) 跟随后最终 URL 落在 passport（正常情况）
+        #   2) 客户端没跟随跳转时，302 的 location 指向 passport（要单独查）
+        # 只看 final_url 会漏掉第 2 种，表现为「以为登录正常，其实早就掉了」。
+        final_url = str(getattr(response, "url", ""))
+        location = ""
+        headers = getattr(response, "headers", None) or {}
+        try:
+            location = str(headers.get("location") or "")
+        except Exception:
+            location = ""
+        if any(
+            marker in url.lower()
+            for url in (final_url, location)
+            for marker in ("passport", "login")
+        ):
             raise BaiduTokenError(
-                "转存需要完整登录态：/disk/home 跳转到了登录页。"
+                "转存需要完整登录态：网盘首页跳转到了登录页。"
                 "请同时提供 BDUSS 与 STOKEN（浏览器登录 pan.baidu.com 后两者都有）。"
             )
-        match = _SIGN_INFO_RE.search(response.text)
+
+        match = _SIGN_INFO_RE.search(response.text or "")
         if not match:
-            raise BaiduTokenError("无法从 /disk/home 提取 sign1/sign3，登录态可能不完整。")
+            # 新版页面没有 sign1/sign3，不是登录问题，别报成掉登录态
+            return "", ""
         sign1, sign3, timestamp = match.group(1), match.group(2), match.group(3)
         return _sign2(sign3, sign1), timestamp
 
@@ -121,40 +148,58 @@ class TransferMixin:
         bdstoken = self._bdstoken()
         randsk = file.fid_token or self._randsk
 
-        payload = self._request(
-            "POST",
-            TRANSFER_URL,
-            params={
-                "shareid": self._shareid,
-                "from": self._uk,
-                "sekey": randsk,
-                "channel": "chunlei",
-                "web": "1",
-                "app_id": "250528",
-                "clienttype": "0",
-                "bdstoken": bdstoken,
-                "sign": sign,
-                "timestamp": timestamp,
-            },
-            headers={
-                "User-Agent": PANHOME_UA,
-                "Cookie": self._cookie_header(),
-                "Referer": f"https://pan.baidu.com/s/{self.surl}",
-            },
-            data={"fsidlist": f"[{file.fid}]", "path": target_dir},
-        )
+        params = {
+            "shareid": self._shareid,
+            "from": self._uk,
+            "sekey": randsk,
+            "channel": "chunlei",
+            "web": "1",
+            "app_id": "250528",
+            "clienttype": "0",
+            "bdstoken": bdstoken,
+        }
+        # 新版页面没有 sign1/sign3 时不要带空参：空字符串会被服务端当成
+        # 「带了但不合法」，反而不如不带（实测不带 sign 也能转存成功）。
+        if sign and timestamp:
+            params["sign"] = sign
+            params["timestamp"] = timestamp
 
         target_path = ""
-        extra = payload.get("extra")
-        if isinstance(extra, dict):
-            items = extra.get("list") or []
-            if items and isinstance(items[0], dict):
-                target_path = str(items[0].get("to") or "")
+        try:
+            payload = self._request(
+                "POST",
+                TRANSFER_URL,
+                params=params,
+                headers={
+                    "User-Agent": PANHOME_UA,
+                    "Cookie": self._cookie_header(),
+                    "Referer": f"https://pan.baidu.com/s/{self.surl}",
+                },
+                data={"fsidlist": f"[{file.fid}]", "path": target_dir},
+            )
+        except BaiduApiError as exc:
+            # 「文件已存在」不是失败：之前转存过同一个文件时百度会这么回
+            # （errno=2 message=文件已存在）。文件就在网盘根目录，
+            # 直接用原文件名拼路径取链即可。
+            # _request 内部会在 errno!=0 时先抛异常，所以这里必须捕获，
+            # 不能等 payload 回来再判断（实测走到不那段代码）。
+            text = str(exc)
+            if "已存在" in text or "exist" in text.lower():
+                target_path = "/" + file.name
+            else:
+                raise
+        else:
+            extra = payload.get("extra")
+            if isinstance(extra, dict):
+                items = extra.get("list") or []
+                if items and isinstance(items[0], dict):
+                    target_path = str(items[0].get("to") or "")
+
         if not target_path:
             raise BaiduApiError(
                 TRANSFER_URL,
-                payload.get("errno"),
-                f"转存失败（errno={payload.get('errno')}）",
+                None,
+                f"转存失败：既没拿到目标路径，也不是「文件已存在」（{file.name}）",
             )
 
         url = self._file_dlink_by_path(target_path, bdstoken)

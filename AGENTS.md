@@ -2,7 +2,7 @@
 
 夸克 / 百度网盘分享链接 → Ghost Downloader 下载任务。托盘常驻 + 命令行两套入口。
 
-交差前：`uv run pytest tests -q`（应输出 256 passed）。
+交差前：`uv run pytest tests -q`（应输出 277 passed）。
 判据用 pytest 输出的 passed/failed 计数，**不要用进程退出码**（Qt 在 Windows 上不可靠）。
 
 ## 规则表
@@ -11,7 +11,9 @@
 |---|---|
 | 交差前跑通测试 | 测试套件 + CI |
 | 按钮文案就是行为契约 | 改文案必须同步改行为 |
-| 禁止模态对话框 | `tests/test_picker.py::test_no_modal_dialog_is_used` |
+| 禁止模态对话框 | `tests/test_picker.py::test_no_modal_dialog_is_used` + `tests/test_image_recognition.py::TestWindowImageButton` |
+| 图片识别必须真的出结果（二维码 + OCR 双路） | `tests/test_image_recognition.py::TestImageExtractUsesQr` |
+| 点击后必须立刻有状态，识别在后台跑 | `tests/test_image_recognition.py::TestTrayImagePathIsAsyncAndReports` |
 | 托盘下载链路必须真能跑通 | `tests/test_tray_download_path.py` |
 | 解析与下载必须共用 stoken | `...::TestSessionTokenIsCarriedAcrossStages` |
 | 状态提示不能撒谎 | `...::TestHintTracksRunnerState` + `tests/test_status_honesty.py` |
@@ -30,6 +32,20 @@
 been destroyed`，打包后直接崩进程且不抛 Python 异常（表现为「点了就闪退」）。
 转主线程用信号 + 队列，不要用 `QMetaObject.invokeMethod(..., Q_ARG(object, func))`
 （Qt 元系统没有 `object` 类型，异常被吞后回调静默丢失）。
+
+### 图片：二维码要先解，别只指望 OCR
+真实事故（2026-12-10）：用户点「从图片识别…」选了一张分享截图，选完毫无反应。
+那张图里是**二维码**，而当时链路只有 OCR。实测同一张图：OCR 返回 `'??????'`
+（二维码在它眼里就是黑白方块），OpenCV 0.03 秒就解出
+`https://pan.quark.cn/s/461684cceb53`。现在是 `extract_from_image` 先 `qr.py`
+解二维码，再退回 OCR；两条都失败要给可读原因。
+测试夹具用 `tools/make_qr_fixture.py` 生成（`cv2.QRCodeEncoder_create` 生成的码
+连 cv2 自己的检测器都解不出来，别拿它做夹具）。
+
+### 图片：选图不能弹模态框
+窗口的「从图片识别…」曾经用 `QFileDialog.getOpenFileName`，它是模态的：
+选完图后回调还在模态事件循环里，识别一慢界面就像死掉。现在走
+`picker.ImagePicker`（非模态，内存选择器，无头环境也能测）。
 
 ### 阻塞：任何超过 100ms 的活都要进 TaskRunner
 实测 2 秒阻塞期间 100ms 定时器只触发 1 次（正常约 20 次）。
@@ -57,10 +73,23 @@ been destroyed`，打包后直接崩进程且不抛 Python 异常（表现为「
 必须先 `GET pan.baidu.com` 拿一份匿名 Cookie（BAIDUID 等）再发请求，否则一律被拦。
 这条是「百度能免登录解析」成立的原因，`BaiduClient._ensure_anon_cookie()` 负责。
 
-### 百度：大文件不给直链，与登录无关
-约 50MB 以上的分享文件，`sharedownload` 只回加密串（`errno=0` 但 `list` 是 base64）。
-转存能成（`/share/transfer` + `path=/`，需 BDUSS+STOKEN），但从自己网盘取链会被
-非会员权限挡住（`errno=31021`）。所以大文件对免费账号就是走不通，不要试图「优化」它。
+### 百度：大文件走「转存 + filemetas」，已实测可下（这条曾长期判错）
+约 50MB 以上的分享文件，`sharedownload` 只回加密串，**这条永远走不通**，
+必须走「转存到自己网盘再取链」（`/share/transfer` + `/api/filemetas`，需 BDUSS+STOKEN）。
+
+**重要：曾经把 `31021` 判成「非会员权限限制」，导致「大文件走不通」的错误结论写了很久。**
+31021 官方定义是 `network error`，真正的错因是参数形态：
+- `target` 要的是**路径数组**，且必须 POST 放 body
+- `fsids` 要的才是 **fs_id 数组**，GET query
+
+把 fs_id 递给 `target` 当 GET query 用，服务端拿它当路径查不到文件，回 31021/31066。
+改成任一正确形态即可，实测 158MB 文件 `206` 下到字节（见 `decisions-baidu-transfer.md` F51）。
+
+转存还有两个坑：`/disk/home` 登录正常时也会 302 到 `/disk/main`（不是掉登录态，
+别只看状态码）；`errno=2 文件已存在` 不是失败，文件已在根目录直接取链即可。
+
+**剩余限制只有速度**：免费账号约 100–300 KB/s，并发须为 1，单次 Range ≤5MB
+（超了回 `errno=31326`）。是「慢」，不是「下不了」。
 
 ### 状态提示要跟着真实状态收敛
 提示读的是 `runner.busy`，而任务结束不会主动通知界面。定时器兜底 + 订阅

@@ -432,14 +432,22 @@ class TestTransferPath:
         assert m.group(2) == "BBB"
         assert m.group(3) == "1234567890"
 
-    def test_redirect_to_passport_means_incomplete_login(self) -> None:
-        """实测：只有 uinfo 级登录态时 /disk/home 会 302 到 passport。"""
+    def _panhome_client(self, final_url: str, text: str = ""):
+        """构造只够跑 _panhome_sign 的假客户端。
+
+        _panhome_sign 走 _browse（follow_redirects=True），判据是**跟随之后的**
+        最终 URL，不是状态码——所以假响应必须带 url，否则测试根本没验到东西
+        （曾经只注入 _http，测试报 AttributeError；补上 _http 后又变成
+        「DID NOT RAISE」，两种都是桩写错了，不是行为错了）。
+        """
         from dlhelper.baidu_transfer import TransferMixin
-        from dlhelper.errors import BaiduTokenError
 
         class FakeResp:
-            status_code = 302
-            text = ""
+            status_code = 200
+            url = final_url
+
+            def __init__(self) -> None:
+                self.text = text
 
         class FakeHttp:
             def get(self, *a, **k):
@@ -447,15 +455,28 @@ class TestTransferPath:
 
         client = BaiduClient.__new__(BaiduClient)
         object.__setattr__(client, "_http", FakeHttp())
+        object.__setattr__(client, "_browse", FakeHttp())
         object.__setattr__(client, "_anon_cookie", "")
         object.__setattr__(client, "_anon_ready", True)
         object.__setattr__(client, "_randsk", "r")
         object.__setattr__(client, "bduss", "x")
         object.__setattr__(client, "_stoken", "")
+        return client, TransferMixin
 
+    def test_redirect_to_passport_means_incomplete_login(self) -> None:
+        """实测：只有 uinfo 级登录态时 /disk/home 会 302 到 passport。"""
+        from dlhelper.errors import BaiduTokenError
+
+        client, mixin = self._panhome_client("https://passport.baidu.com/v2/?login")
         with pytest.raises(BaiduTokenError) as info:
-            TransferMixin._panhome_sign(client)
+            mixin._panhome_sign(client)
         assert "登录页" in str(info.value)
+
+    def test_site_redirect_to_disk_main_is_not_a_login_problem(self) -> None:
+        """登录正常时 /disk/home 也会 302 到 /disk/main，不能误判成掉登录态。"""
+        client, mixin = self._panhome_client("https://pan.baidu.com/disk/main?from=homeFlow")
+        sign, timestamp = mixin._panhome_sign(client)
+        assert (sign, timestamp) == ("", ""), "站点内跳转不该抛错，缺少 sign 时返回空签名"
 
     def test_client_exposes_transfer(self) -> None:
         assert hasattr(BaiduClient, "transfer_and_link")

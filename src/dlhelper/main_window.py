@@ -206,14 +206,30 @@ class MainWindow(QWidget):
             self.tray_app._dispatch(ref)
 
     def _on_image(self) -> None:
-        from PySide6.QtWidgets import QFileDialog
+        """选图识别。
 
-        path, _ = QFileDialog.getOpenFileName(
-            self, "选择含分享链接的图片", "",
-            "图片 (*.png *.jpg *.jpeg *.webp *.bmp)",
-        )
-        if path:
-            self.tray_app.handle_image(path)
+        两个都不能省（都踩过）：
+        - 不能弹模态框：项目规则禁止模态对话框，模态框还会把主窗口卡住，
+          实测选完图后界面像死了一样。改用内存文件选择器 + 回调。
+        - 必须先把状态写出去：「正在识别图片…」要立刻可见，
+          识别本身在后台跑，结果再回主线程落状态区。
+        """
+        from .picker import ImagePicker
+
+        picker = getattr(self, "_image_picker", None)
+        if picker is None:
+            picker = ImagePicker(self)
+            self._image_picker = picker
+        picker.pick(self._on_image_picked)
+
+    def _on_image_picked(self, path: str) -> None:
+        if not path:
+            self.set_status("已取消选择图片")
+            return
+        from pathlib import Path
+
+        self.set_status(f"正在识别图片：{Path(path).name}")
+        self.tray_app.handle_image(path)
 
     def _on_open_folder(self) -> None:
         self.tray_app._open_folder()

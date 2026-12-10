@@ -44,6 +44,7 @@ hiddenimports = [
     "dlhelper.config",
     "dlhelper.tray",
     "dlhelper.ocr",
+    "dlhelper.qr",
     "dlhelper.task_runner",
     "dlhelper.theme",
     "dlhelper.file_row",
