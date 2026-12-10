@@ -53,7 +53,7 @@ class TestShareLink:
 
     def test_reason_is_helpful(self) -> None:
         result = extract_from_text("没有链接")
-        assert "夸克" in result.reason
+        assert "网盘分享链接" in result.reason
 
 
 class TestPassword:

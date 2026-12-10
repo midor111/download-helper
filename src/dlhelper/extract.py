@@ -8,7 +8,7 @@
     纯 key：e7e9d4847ff7（仅在明确要求时使用）
 
 设计取舍：
-- 只认 pan.quark.cn/s/<key>，不猜其他网盘，避免误判。
+- 同时识别 pan.quark.cn/s/<key> 与 pan.baidu.com/s/1<surl>，不猜其他网盘。
 - 提取码必须邻近链接（同一行或紧邻的上下文），否则可能抓到无关数字。
 - 图片走 OCR，OCR 失败不抛异常，返回空结果并给出原因。
 """
@@ -21,11 +21,18 @@ from dataclasses import dataclass, field
 # 夸克分享链接：key 是字母数字，长度通常 8~16
 SHARE_PATTERN = re.compile(r"pan\.quark\.cn/s/([A-Za-z0-9]{6,32})", re.IGNORECASE)
 
+# 百度分享：surl 必须以 1 开头（wxlist 少这个前缀直接 errno=2），
+# 也可能出现在 /wap/init?surl= 形式里。
+BAIDU_PATTERN = re.compile(
+    r"(?:pan\.baidu\.com/s/|/wap/init[^\s]*?surl=)(1[A-Za-z0-9_\-]{6,64})",
+    re.IGNORECASE,
+)
+
 # 提取码写法多样：提取码:abcd / 提取码 abcd / 密码：abcd / ?pwd=abcd / 码:abcd
 PWD_PATTERNS = (
     re.compile(r"[?&]pwd=([A-Za-z0-9]{1,8})", re.IGNORECASE),
     re.compile(r"(?:提取码|提取碼|密码|密碼|访问码|存取代码)\s*[:：=]?\s*([A-Za-z0-9]{1,8})"),
-    re.compile(r"(?:pwd|code|passcode)\s*[:：=]\s*([A-Za-z0-9]{1,8})", re.IGNORECASE),
+    re.compile(r"(?:pwd|passcode)\s*[:：=]\s*([A-Za-z0-9]{1,8})", re.IGNORECASE),
 )
 
 
@@ -36,9 +43,12 @@ class ShareRef:
     key: str
     password: str = ""
     source: str = "text"      # text / image / clipboard / drag
+    netdisk: str = "quark"    # quark / baidu
 
     @property
     def url(self) -> str:
+        if self.netdisk == "baidu":
+            return f"https://pan.baidu.com/s/{self.key}"
         return f"https://pan.quark.cn/s/{self.key}"
 
     def __str__(self) -> str:
@@ -49,10 +59,11 @@ class ShareRef:
             isinstance(other, ShareRef)
             and other.key == self.key
             and other.password == self.password
+            and other.netdisk == self.netdisk
         )
 
     def __hash__(self) -> int:
-        return hash((self.key, self.password))
+        return hash((self.netdisk, self.key, self.password))
 
 
 @dataclass(slots=True)
@@ -66,6 +77,41 @@ class ExtractResult:
     @property
     def ok(self) -> bool:
         return bool(self.items)
+
+
+def _clip_at_next_link(tail: str) -> str:
+    """把窗口截到下一条分享链接之前，避免串到别的链接的提取码。"""
+    for marker in ("pan.quark.cn", "pan.baidu.com", "http://", "https://"):
+        pos = tail.find(marker)
+        if pos >= 0:
+            tail = tail[:pos]
+    return tail
+
+
+def _clip_after_prev_link(head: str) -> str:
+    """前置窗口只保留「上一条链接之后」的部分。
+
+    注意不能直接把 head 从最后一条链接处截掉：
+    「提取码 abcd 链接：https://...」里的提取码在链接**之前**，
+    要保留下来。只有上一段里真的出现过并结束了的链接才需要裁掉。
+    """
+    # 首先要排除「上一行整条链接带着它自己的提取码」的情况：
+    # 遇到换行就从最后一行开始看，避免把上一个链接的「提取码: xxxx」算进来。
+    nl = head.rfind("\n")
+    if nl >= 0:
+        head = head[nl + 1 :]
+
+    # 同一行内如果还残留链接本体，只保留其后部分
+    for marker in ("pan.quark.cn", "pan.baidu.com"):
+        pos = head.rfind(marker)
+        if pos >= 0:
+            rest = head[pos:]
+            space = rest.find(" ")
+            if space >= 0:
+                head = rest[space:]
+            else:
+                head = ""
+    return head
 
 
 def _find_password(text: str, start: int, end: int) -> str:
@@ -82,14 +128,21 @@ def _find_password(text: str, start: int, end: int) -> str:
         return 1 <= len(candidate) <= 8
 
     # 1) 链接自带的 ?pwd= 最可信
-    link_query = text[start:end]
-    for pattern in PWD_PATTERNS[:1]:
-        match = pattern.search(link_query)
-        if match and plausible(match.group(1)):
-            return match.group(1)
+    #    只截 "?" 之后的部分：整段匹配会把路径里的字符也当成提取码
+    #    （例如 .../s/abc12345 后面的空格与中文会被 [A-Za-z0-9] 规则放过）。
+    link_text = text[start:end]
+    query_start = link_text.find("?")
+    if query_start >= 0:
+        link_query = link_text[query_start:]
+        for pattern in PWD_PATTERNS[:1]:
+            match = pattern.search(link_query)
+            if match and plausible(match.group(1)):
+                return match.group(1)
 
     # 2) 链接后 64 字符（最常见：「链接：xxx 提取码：abcd」）
-    tail = text[end : min(len(text), end + 64)]
+    #    必须在下一条链接处截断：否则「夸克链接 + 换行 + 百度链接 提取码: xxxx」
+    #    会把百度那侧的提取码错配给夸克（实测踩到，表现为夸克报提取码错误）。
+    tail = _clip_at_next_link(text[end : min(len(text), end + 64)])
     for pattern in PWD_PATTERNS[1:]:
         match = pattern.search(tail)
         if match and plausible(match.group(1)):
@@ -97,7 +150,7 @@ def _find_password(text: str, start: int, end: int) -> str:
 
     # 3) 链接前 48 字符（「提取码 abcd 链接：xxx」的写法）
     window_start = max(0, start - 48)
-    head = text[window_start:start]
+    head = _clip_after_prev_link(text[window_start:start])
     for pattern in PWD_PATTERNS[1:]:
         match = pattern.search(head)
         if match and plausible(match.group(1)):
@@ -106,27 +159,44 @@ def _find_password(text: str, start: int, end: int) -> str:
     return ""
 
 
+def netdisk_of(share: object) -> str:
+    """判断一个分享引用属于哪个网盘。
+
+    网盘判断只在这里：命令行分流、界面文案都调它，避免各写一套字符串匹配。
+    """
+    explicit = getattr(share, "netdisk", "")
+    if explicit:
+        return explicit
+    target = getattr(share, "url", None) or str(share or "")
+    return "baidu" if "pan.baidu.com" in target else "quark"
+
+
 def extract_from_text(text: str, *, source: str = "text") -> ExtractResult:
     """从文本里提取所有分享引用。"""
     if not text or not text.strip():
         return ExtractResult(reason="输入为空")
 
     items: list[ShareRef] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str, str]] = set()
 
-    for match in SHARE_PATTERN.finditer(text):
-        key = match.group(1)
-        password = _find_password(text, match.start(), match.end())
-        ref = ShareRef(key=key, password=password, source=source)
-        marker = (ref.key, ref.password)
-        if marker in seen:
-            continue
-        seen.add(marker)
-        items.append(ref)
+    # 两种网盘用同一套规则抽提取码，只是 pattern 与 netdisk 不同。
+    for netdisk, pattern in (("quark", SHARE_PATTERN), ("baidu", BAIDU_PATTERN)):
+        for match in pattern.finditer(text):
+            key = match.group(1)
+            password = _find_password(text, match.start(), match.end())
+            ref = ShareRef(
+                key=key, password=password, source=source, netdisk=netdisk,
+            )
+            marker = (ref.netdisk, ref.key, ref.password)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            items.append(ref)
 
     if not items:
         return ExtractResult(
-            reason="没有找到夸克分享链接（应形如 https://pan.quark.cn/s/xxxx）",
+            reason=("没有找到网盘分享链接（支持 https://pan.quark.cn/s/xxxx "
+                    "与 https://pan.baidu.com/s/1xxxx）"),
             raw_text=text[:200],
         )
     return ExtractResult(items=items, raw_text=text[:200])

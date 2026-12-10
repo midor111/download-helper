@@ -181,7 +181,7 @@ class TrayApp(QObject):
 
         self.icon = app_icon()
         self.tray = DropTrayIcon(self.icon, self)
-        self.tray.setToolTip("Download Helper — 复制夸克链接即可")
+        self.tray.setToolTip("Download Helper — 复制夸克/百度链接即可")
         self.tray.files_dropped.connect(self._on_files_dropped)
         self._build_menu()
         self.tray.show()
@@ -495,5 +495,5 @@ class TrayApp(QObject):
         self.app.quit()
 
     def run(self) -> int:
-        self.notify("Download Helper 已启动", "复制夸克分享链接即可自动处理")
+        self.notify("Download Helper 已启动", "复制夸克或百度分享链接即可自动处理")
         return self.app.exec()

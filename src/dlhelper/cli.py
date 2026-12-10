@@ -21,6 +21,23 @@ from .models import FileTree, human_size
 from .quark import QuarkClient
 
 
+def make_client(share, password: str = "", **kwargs: object):
+    """按链接选解析器：百度走原生协议，其余仍走夸克。
+
+    百度不强制登录：客户端会先取一份匿名 Cookie，短时间连续请求
+    若被限流成加密串，会自动间隔重试。BDUSS 只是可选增强。
+    """
+    from .extract import netdisk_of
+
+    target = getattr(share, "url", None) or str(share or "")
+    if netdisk_of(share) == "baidu":
+        from .baidu import BaiduClient
+
+        # 显式 password 优先，其次才是 ShareRef 自带的提取码
+        return BaiduClient(share, password or "", **kwargs)  # type: ignore[arg-type]
+    return QuarkClient(target, password or getattr(share, "password", ""))
+
+
 def _print_tree(tree: FileTree, *, show_path: bool = True) -> None:
     info = tree.info
     print(f"分享标题 : {info.title or '(无标题)'}")
@@ -47,7 +64,7 @@ def _print_tree(tree: FileTree, *, show_path: bool = True) -> None:
 
 
 def cmd_ls(args: argparse.Namespace) -> int:
-    with QuarkClient(args.share, args.pwd) as client:
+    with make_client(args.share, args.pwd) as client:
         tree = client.list_files()
         if args.json:
             payload = {
@@ -73,7 +90,7 @@ def cmd_ls(args: argparse.Namespace) -> int:
 
 
 def cmd_link(args: argparse.Namespace) -> int:
-    with QuarkClient(args.share, args.pwd) as client:
+    with make_client(args.share, args.pwd) as client:
         tree = client.list_files()
         if not tree.files:
             print("分享里没有文件", file=sys.stderr)
@@ -118,7 +135,7 @@ def cmd_get(args: argparse.Namespace) -> int:
     from .downloader import Downloader
     from .ghd import GhdError
 
-    with QuarkClient(args.share, args.pwd) as client:
+    with make_client(args.share, args.pwd) as client:
         tree = client.list_files()
         if not tree.files:
             print("分享里没有文件", file=sys.stderr)
@@ -192,7 +209,7 @@ def cmd_pick(args: argparse.Namespace) -> int:
 
     print(f"正在解析：{args.share}")
     try:
-        with QuarkClient(args.share, args.pwd) as client:
+        with make_client(args.share, args.pwd) as client:
             tree = client.list_files()
     except QuarkError as exc:
         print(f"解析失败：{exc}", file=sys.stderr)
@@ -222,7 +239,7 @@ def cmd_pick(args: argparse.Namespace) -> int:
         error = getattr(job, "error", "")
         print(f"  {icon} {name}{f'  ({error})' if error else ''}")
 
-    with QuarkClient(args.share, args.pwd) as client:
+    with make_client(args.share, args.pwd) as client:
         downloader = Downloader(
             client,
             folder=folder,
@@ -339,7 +356,7 @@ def parse_share_only(share, password="", *, return_session: bool = False):
     「转存文件token校验异常」。托盘是分两个阶段开 client 的，
     所以必须把 stoken 一起带到下载阶段。
     """
-    with QuarkClient(share, password) as client:
+    with make_client(share, password) as client:
         tree = client.list_files()
         return (tree, client.stoken) if return_session else tree
 
@@ -367,7 +384,7 @@ def download_tree(tree, share, password, files, folder, args, *, stoken=""):
         events.append(line)
         print(f"  {line}")
 
-    with QuarkClient(share, password) as client:
+    with make_client(share, password) as client:
         if stoken:
             client.adopt_session(stoken)
         downloader = Downloader(

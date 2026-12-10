@@ -59,7 +59,7 @@ class MainWindow(QWidget):
         title.setObjectName("TitleLabel")
         root.addWidget(title)
 
-        subtitle = QLabel("复制夸克分享链接即自动处理，也可以直接粘贴到下面")
+        subtitle = QLabel("复制夸克或百度分享链接即自动处理，也可以直接粘贴到下面")
         subtitle.setObjectName("HintLabel")
         root.addWidget(subtitle)
 
@@ -67,7 +67,9 @@ class MainWindow(QWidget):
         input_row = QHBoxLayout()
         input_row.setSpacing(10)
         self.input = QLineEdit()
-        self.input.setPlaceholderText("粘贴分享链接，例如 https://pan.quark.cn/s/xxxx")
+        self.input.setPlaceholderText(
+            "粘贴分享链接，例如 https://pan.quark.cn/s/xxxx 或 https://pan.baidu.com/s/1xxxx"
+        )
         self.input.returnPressed.connect(self._on_parse_clicked)
         input_row.addWidget(self.input, 1)
 
