@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.5
+
+**修复打包后图片识别完全不可用**——这是我之前"体积优化"造成的。
+
+### 修复
+
+- **numpy 的 BLAS 后端被误删**：`dlhelper.spec` 的 `_DROP_BINARY_KEYWORDS` 里有
+  `libscipy_openblas`，但那个 19.6MB 的 DLL 名字虽带 scipy，**实际是 numpy 的
+  BLAS 后端**，是 `numpy/_core/_multiarray_umath` 的硬依赖。删掉后 numpy 直接起不来：
+  ```
+  DLL load failed while importing _multiarray_umath: 找不到指定的模块
+  ```
+  于是 cv2 和 rapidocr 连锁 ImportError，界面报的是
+  「未安装 OCR 依赖，No module named 'rapidocr'」——**极具误导性**，
+  因为 rapidocr 明明在包里。
+- **onnxruntime 的 DLL 没被打包**：PyInstaller 的 hook 只建了空目录，
+  缺 `onnxruntime.dll`(21.6MB) 与 `onnxruntime_pybind11_state.pyd`(22.4MB)。
+  现在 spec 显式收集 `onnxruntime/capi` 下的 DLL。
+
+### 新增
+
+- **`dl-helper doctor`** 与 **`DownloadHelper.exe --doctor`**：逐项报告
+  二维码 / OCR / 下载器是否可用。打包后出问题时，一眼能分辨是「模块缺失」
+  还是「DLL 缺失」，不用再猜。
+
+### 说明
+
+- 托盘包体积从 110MB 增至 **294MB**，这是 OCR（含 onnxruntime 与 numpy BLAS）
+  能正常工作的必要代价。
+- 命令行版 `dl-helper.exe` 仍然不带 OCR（spec 刻意裁剪以控制体积），
+  这是设计意图；`doctor` 会明确把它报出来，不会假装可用。
+
+### 测试
+
+- 292 passed。新增 `tests/test_doctor.py` 5 条。
+
 ## 0.3.4
 
 修复图片识别丢提取码（真实场景必踩）。
