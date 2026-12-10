@@ -2,7 +2,7 @@
 
 夸克 / 百度网盘分享链接 → Ghost Downloader 下载任务。托盘常驻 + 命令行两套入口。
 
-交差前：`uv run pytest tests -q`（应输出 285 passed）。
+交差前：`uv run pytest tests -q`（应输出 292 passed）。
 判据用 pytest 输出的 passed/failed 计数，**不要用进程退出码**（Qt 在 Windows 上不可靠）。
 
 ## 规则表
@@ -13,6 +13,7 @@
 | 按钮文案就是行为契约 | 改文案必须同步改行为 |
 | 禁止模态对话框 | `tests/test_picker.py::test_no_modal_dialog_is_used` + `tests/test_image_recognition.py::TestWindowImageButton` |
 | 图片识别必须真的出结果（二维码 + OCR 双路） | `tests/test_image_recognition.py::TestImageExtractUsesQr` |
+| 打包后 OCR 必须真能用（不是模块在就算） | `dl-helper doctor` / `DownloadHelper.exe --doctor` |
 | 点击后必须立刻有状态，识别在后台跑 | `tests/test_image_recognition.py::TestTrayImagePathIsAsyncAndReports` |
 | 托盘下载链路必须真能跑通 | `tests/test_tray_download_path.py` |
 | 解析与下载必须共用 stoken | `...::TestSessionTokenIsCarriedAcrossStages` |
@@ -106,6 +107,25 @@ been destroyed`，打包后直接崩进程且不抛 Python 异常（表现为「
 - 失败必须报出去，并带上原因（`_failure_hint` 从 events 里取）。
 - 后台线程改状态要经 `app.after()` 转主线程，直接动 Qt 控件会崩。
 - `tests/test_status_honesty.py` 守这几条，注入 bug 会精确失败 2 条。
+
+### 不要在 spec 里删「看着没用」的 DLL（真实事故）
+`_DROP_BINARY_KEYWORDS` 里有 `libscipy_openblas`，名字带 scipy 看着像科学计算残留，
+**实际是 numpy 的 BLAS 后端**，是 `numpy/_core/_multiarray_umath` 的硬依赖。
+删掉后 numpy 起不来，cv2 与 rapidocr 连锁 ImportError，
+界面报「未安装 OCR 依赖，No module named 'rapidocr'」——这条报错完全是误导，
+rapidocr 一直在包里，坏的是它脚下的 numpy。
+
+```
+DLL load failed while importing _multiarray_umath: 找不到指定的模块
+```
+看到这句就去查 `numpy.libs/` 里有没有 `libscipy_openblas64_*.dll`（19.6MB）。
+
+同理 `onnxruntime/capi` 下的两个 DLL（`onnxruntime.dll` 21.6MB、
+`onnxruntime_pybind11_state.pyd` 22.4MB）PyInstaller hook 不会自动收，
+spec 里已显式收集。托盘包因此有 294MB，这是 OCR 能用的必要代价，**别去"优化"它**。
+
+排障入口：`dl-helper doctor` 或 `DownloadHelper.exe --doctor`，
+逐项报二维码 / OCR / 下载器状态，一眼分辨「模块缺」还是「DLL 缺」。
 
 ### 新增模块要同步打包配置
 `dlhelper.spec` 的 `hiddenimports` 是手写清单，漏了就打不出可用的 exe。
