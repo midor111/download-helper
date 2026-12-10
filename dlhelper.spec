@@ -51,6 +51,7 @@ hiddenimports = [
     "dlhelper.theme",
     "dlhelper.file_row",
     "dlhelper.main_window",
+    "dlhelper.login_panel",
     "dlhelper.single_instance",
 ]
 hiddenimports += collect_submodules("rapidocr_onnxruntime")

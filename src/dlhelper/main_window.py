@@ -86,6 +86,7 @@ class MainWindow(QWidget):
         for text, tip, slot in (
             ("从剪贴板解析", "读取剪贴板里的链接或截图", self._on_clipboard),
             ("从图片识别…", "选择一张含分享链接的图片", self._on_image),
+            ("配置百度登录态…", "百度大文件需要 BDUSS / STOKEN；配一次即可", self._on_baidu_login),
             ("打开下载目录", "在资源管理器中打开输出目录", self._on_open_folder),
         ):
             btn = QPushButton(text)
@@ -126,6 +127,12 @@ class MainWindow(QWidget):
         self.folder_label.setObjectName("HintLabel")
         self.folder_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         bottom.addWidget(self.folder_label, 1)
+
+        # 登录态是否配了，一眼可见：不用点开面板才知道
+        self.baidu_state = QLabel()
+        self.baidu_state.setObjectName("HintLabel")
+        bottom.addWidget(self.baidu_state)
+        self._refresh_baidu_state()
 
         hide_btn = QPushButton("收进托盘")
         hide_btn.clicked.connect(self.hide)
@@ -230,6 +237,35 @@ class MainWindow(QWidget):
 
         self.set_status(f"正在识别图片：{Path(path).name}")
         self.tray_app.handle_image(path)
+
+    def _on_baidu_login(self) -> None:
+        """打开百度登录态配置面板。
+
+        必须放在主窗口上，不能只在托盘右键菜单里：用户双击 exe 看到的就是
+        这个窗口，托盘菜单要右键图标才出来，等于藏起来了
+        （真实反馈：「我这个界面没有找到 login」）。
+        """
+        from .login_panel import open_login_panel
+
+        panel = open_login_panel(
+            self.tray_app, runner=getattr(self.tray_app, "runner", None), parent=self
+        )
+        # 面板改完登录态，主窗口这行提示要跟着变，不能等重启
+        if not getattr(panel, "_main_window_hooked", False):
+            panel.status_changed.connect(self._refresh_baidu_state)
+            panel._main_window_hooked = True
+        self._refresh_baidu_state()
+
+    def _refresh_baidu_state(self, *_ignored) -> None:
+        """登录态是否已配置：读真实环境变量，不猜。"""
+        from .credential_store import has_baidu_login
+
+        configured = has_baidu_login()
+        text = "百度登录态：已配置" if configured else "百度登录态：未配置（大文件需要）"
+        if self.baidu_state.text() != text:
+            self.baidu_state.setText(text)
+            color = self.palette_.success if configured else self.palette_.text_secondary
+            self.baidu_state.setStyleSheet(f"color: {color};")
 
     def _on_open_folder(self) -> None:
         self.tray_app._open_folder()

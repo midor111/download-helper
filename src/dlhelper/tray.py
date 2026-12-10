@@ -222,6 +222,11 @@ class TrayApp(QObject):
 
         menu.addSeparator()
 
+        # 登录态那一项拆到 login_panel（单文件 20KB 上限），文案与行为在那边
+        from .login_panel import attach_to_menu
+
+        attach_to_menu(menu, self)
+
         act_folder = QAction("打开输出目录", menu)
         act_folder.triggered.connect(self._open_folder)
         menu.addAction(act_folder)
@@ -249,6 +254,16 @@ class TrayApp(QObject):
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._on_tray_activated)
         self.menu = menu
+
+    def configure_baidu_login(self) -> None:
+        """托盘菜单：打开百度登录态配置面板。
+
+        与 exe 的 --login 共用同一个面板（login_panel.py）。
+        菜单接线与实现都在那边，这里只留一个稳定入口。
+        """
+        from .login_panel import open_login_panel
+
+        open_login_panel(self, runner=getattr(self, "runner", None))
 
     def _on_tray_activated(self, reason) -> None:
         """双击托盘图标 → 打开主窗口。"""
