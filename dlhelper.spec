@@ -30,6 +30,8 @@ SRC = ROOT / "src"
 hiddenimports = [
     "dlhelper",
     "dlhelper.cli",
+    "dlhelper.flow",
+    "dlhelper.client_factory",
     "dlhelper.quark",
     "dlhelper.baidu",
     "dlhelper.baidu_parse",

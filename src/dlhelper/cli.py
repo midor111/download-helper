@@ -21,21 +21,7 @@ from .models import FileTree, human_size
 from .quark import QuarkClient
 
 
-def make_client(share, password: str = "", **kwargs: object):
-    """按链接选解析器：百度走原生协议，其余仍走夸克。
-
-    百度不强制登录：客户端会先取一份匿名 Cookie，短时间连续请求
-    若被限流成加密串，会自动间隔重试。BDUSS 只是可选增强。
-    """
-    from .extract import netdisk_of
-
-    target = getattr(share, "url", None) or str(share or "")
-    if netdisk_of(share) == "baidu":
-        from .baidu import BaiduClient
-
-        # 显式 password 优先，其次才是 ShareRef 自带的提取码
-        return BaiduClient(share, password or "", **kwargs)  # type: ignore[arg-type]
-    return QuarkClient(target, password or getattr(share, "password", ""))
+from .client_factory import make_client  # noqa: E402
 
 
 def _print_tree(tree: FileTree, *, show_path: bool = True) -> None:
@@ -313,7 +299,15 @@ def cmd_tray(args: argparse.Namespace) -> int:
         print(f"[链接] {ref}")
 
         def work() -> None:
-            _handle_share_interactive(ref, args, on_folder_chosen=app.sync_folder)
+            # on_status 在后台线程被调用，必须转回主线程再动 Qt 控件
+            # （直接调会崩在 Qt 的线程检查上，打包后表现为闪退）。
+            _handle_share_interactive(
+                ref,
+                args,
+                on_folder_chosen=app.sync_folder,
+                # after() 是托盘已有的「转到主线程」通道，别新造一个
+                on_status=lambda text: app.after(lambda: app.set_status(text)),
+            )
 
         runner.submit(f"处理 {ref}", work)
 
@@ -345,102 +339,15 @@ def cmd_tray(args: argparse.Namespace) -> int:
     return app.run()
 
 
-def parse_share_only(share, password="", *, return_session: bool = False):
-    """只做解析（纯网络），可在后台线程安全调用。
+# 流程编排拆到 flow.py（单文件 20KB 上限）。这里重新导出，
+# 保持 cli.parse_share_only / cli.download_tree 等旧调用点不变。
+from .flow import (  # noqa: E402
+    _failure_hint,
+    _handle_share_interactive,
+    download_tree,
+    parse_share_only,
+)
 
-    刻意不碰任何 Qt 对象。
-
-    return_session=True 时额外返回这次解析用的 stoken。
-    原因（实测 41020）：夸克的 fid_token 与 stoken 是同一次会话绑定的，
-    拿一个 client 解析、再用另一个 client 取直链，download 接口会回
-    「转存文件token校验异常」。托盘是分两个阶段开 client 的，
-    所以必须把 stoken 一起带到下载阶段。
-    """
-    with make_client(share, password) as client:
-        tree = client.list_files()
-        return (tree, client.stoken) if return_session else tree
-
-
-def download_tree(tree, share, password, files, folder, args, *, stoken=""):
-    """把选中的文件推送到下载器并等待结果。纯网络与子进程，可在后台线程调用。
-
-    stoken 传解析阶段那次的会话令牌：fid_token 与它绑定，
-    换成新会话会得到 41020（转存文件token校验异常）。
-    """
-    # 导入必须在这个函数里做：cli 的其余入口各自在函数内 import，
-    # 模块级没有 Downloader，这里漏一次就是运行时 NameError
-    # （实测表现为「任务 1 秒内失败，但界面还显示后台有任务在执行」）。
-    from .downloader import Downloader
-
-    events = []
-
-    def on_event(event, job):
-        icon = {
-            "submitted": "→", "done": "✓", "failed": "✗",
-            "skipped": "=", "retry": "↻", "stale": "!",
-        }.get(event, "·")
-        name = getattr(getattr(job, "file", None), "name", "")
-        line = f"{icon} {name}"
-        events.append(line)
-        print(f"  {line}")
-
-    with make_client(share, password) as client:
-        if stoken:
-            client.adopt_session(stoken)
-        downloader = Downloader(
-            client,
-            folder=folder or None,
-            ledger_path=args.ledger,
-            max_retries=args.retries,
-            poll_interval=args.interval,
-            wait_forever=not getattr(args, "no_wait", False),
-            on_event=on_event,
-        )
-        downloader.run(files)
-        summary = downloader.summary()
-
-    return {"summary": summary, "events": events}
-
-
-def _handle_share_interactive(ref, args, *, on_folder_chosen=None):
-    """命令行路径：解析 → 勾选 → 下载，全程主线程同步。
-
-    注意：此函数会创建 Qt 对话框，**只能在主线程调用**。
-    托盘场景请改用 parse_share_only + download_tree 分两步，
-    由调用方保证「勾选在主线程、下载在后台」。
-    """
-    from .ghd import download_folder as ghd_download_folder
-
-    share = getattr(ref, "url", str(ref))
-    password = getattr(ref, "password", "")
-
-    print(f"正在解析：{share}")
-    try:
-        tree = parse_share_only(share, password)
-    except QuarkError as exc:
-        print(f"解析失败：{exc}", file=sys.stderr)
-        return
-    if tree is None or not tree.files:
-        print("分享里没有文件", file=sys.stderr)
-        return
-
-    print(f"解析完成：{len(tree.files)} 个文件，共 {human_size(tree.total_size)}")
-
-    files, folder = _choose_files(tree, args.folder or ghd_download_folder(), args)
-    if files is None:
-        print("已取消")
-        return
-    if on_folder_chosen and folder:
-        try:
-            on_folder_chosen(folder)
-        except Exception:
-            pass
-
-    print(f"选中 {len(files)} 个文件，输出到 {folder or '（下载器默认）'}")
-    print("-" * 70)
-    result = download_tree(tree, share, password, files, folder, args)
-    print("-" * 70)
-    print(f"结果: {result['summary']}")
 
 
 def build_parser() -> argparse.ArgumentParser:

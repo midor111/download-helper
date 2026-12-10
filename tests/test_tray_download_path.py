@@ -95,7 +95,7 @@ class TestDownloadTreeResolvesDownloader:
             def remove(self, *a):
                 return None
 
-        monkeypatch.setattr(cli, "QuarkClient", FakeClient)
+        monkeypatch.setattr("dlhelper.client_factory.QuarkClient", FakeClient)
 
         import dlhelper.downloader as dl
 
@@ -269,7 +269,7 @@ class TestSessionTokenIsCarriedAcrossStages:
             def list_files(self):
                 return "TREE"
 
-        monkeypatch.setattr(cli, "QuarkClient", FakeClient)
+        monkeypatch.setattr("dlhelper.client_factory.QuarkClient", FakeClient)
 
         assert cli.parse_share_only("x") == "TREE"
         assert cli.parse_share_only("x", return_session=True) == ("TREE", "STOKEN-123")
@@ -326,7 +326,7 @@ class TestSessionTokenIsCarriedAcrossStages:
             def remove(self, *a):
                 return None
 
-        monkeypatch.setattr(cli, "QuarkClient", FakeClient)
+        monkeypatch.setattr("dlhelper.client_factory.QuarkClient", FakeClient)
 
         import dlhelper.downloader as dl
 

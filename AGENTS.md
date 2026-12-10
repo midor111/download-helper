@@ -2,7 +2,7 @@
 
 夸克 / 百度网盘分享链接 → Ghost Downloader 下载任务。托盘常驻 + 命令行两套入口。
 
-交差前：`uv run pytest tests -q`（应输出 250 passed）。
+交差前：`uv run pytest tests -q`（应输出 256 passed）。
 判据用 pytest 输出的 passed/failed 计数，**不要用进程退出码**（Qt 在 Windows 上不可靠）。
 
 ## 规则表
@@ -14,7 +14,7 @@
 | 禁止模态对话框 | `tests/test_picker.py::test_no_modal_dialog_is_used` |
 | 托盘下载链路必须真能跑通 | `tests/test_tray_download_path.py` |
 | 解析与下载必须共用 stoken | `...::TestSessionTokenIsCarriedAcrossStages` |
-| 状态提示不能撒谎 | `...::TestHintTracksRunnerState` |
+| 状态提示不能撒谎 | `...::TestHintTracksRunnerState` + `tests/test_status_honesty.py` |
 | 界面与 Ghost Downloader 同风格 | 样式只写在 `theme.py` / `file_row.py` |
 | 图标必须真的接上 | `tests/test_icon.py` |
 | 新增模块必须进 spec 的 hiddenimports | `tests/test_packaging.py::TestSpecBundlesBaidu` |
@@ -65,6 +65,17 @@ been destroyed`，打包后直接崩进程且不抛 Python 异常（表现为「
 ### 状态提示要跟着真实状态收敛
 提示读的是 `runner.busy`，而任务结束不会主动通知界面。定时器兜底 + 订阅
 `started/finished/failed` 两个都要有，否则任务早结束了提示还挂着。
+
+### 窗口程序里 print 等于没输出，状态必须走 on_status
+托盘打包成 windowed exe，**没有控制台**。`_handle_share_interactive` 曾经只 print，
+于是解析成功但取链全失败时，界面一直显示「正在下载 5 个文件」——用户等了半天什么都没下。
+（真实事故 2026-12-10，5 个 3.8GB 分卷，百度不签发直链。）
+
+规则：
+- 「已解析 N 个文件」不能写成「正在下载 N 个文件」，此时一个文件都没提交。
+- 失败必须报出去，并带上原因（`_failure_hint` 从 events 里取）。
+- 后台线程改状态要经 `app.after()` 转主线程，直接动 Qt 控件会崩。
+- `tests/test_status_honesty.py` 守这几条，注入 bug 会精确失败 2 条。
 
 ### 新增模块要同步打包配置
 `dlhelper.spec` 的 `hiddenimports` 是手写清单，漏了就打不出可用的 exe。
