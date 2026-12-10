@@ -1,6 +1,6 @@
 [project]
 name = "download-helper"
-version = "0.3.2"
+version = "0.3.3"
 description = "把夸克 / 百度网盘分享链接变成 Ghost Downloader 下载任务"
 readme = "README.md"
 requires-python = ">=3.12"
