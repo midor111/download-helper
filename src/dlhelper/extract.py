@@ -223,7 +223,7 @@ def extract_from_image(path: str, *, source: str = "image") -> ExtractResult:
 
     两条路都失败时返回可读原因，绝不抛异常。
     """
-    qr_texts = []
+    qr_texts = _qr_texts(path)
     for text in qr_texts:
         result = extract_from_text(text, source=source)
         if result.ok:
@@ -286,4 +286,3 @@ def extract_from_clipboard() -> ExtractResult:
 
     text = clipboard.text() or ""
     return extract_from_text(text, source="clipboard")
-

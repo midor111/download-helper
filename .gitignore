@@ -37,3 +37,6 @@ Thumbs.db
 !docs/images/*.png
 !assets/*.png
 !assets/*/*.png
+
+# 脚本调试留下的备份，不要入库
+*.bak
