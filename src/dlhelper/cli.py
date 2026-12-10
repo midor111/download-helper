@@ -445,7 +445,10 @@ def _handle_share_interactive(ref, args, *, on_folder_chosen=None):
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="dl-helper", description="夸克 / 百度网盘分享解析（列文件树 / 取直链）"
+        prog="dl-helper",
+        # ASCII 的 "Quark / Baidu" 不是装饰：CI 自检要在 GBK 代码页下判断
+        # 产物是否真的带百度，中文会乱码，英文标识不会。
+        description="夸克 / 百度网盘分享解析 Quark / Baidu（列文件树 / 取直链）",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

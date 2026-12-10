@@ -89,7 +89,31 @@ jobs:
             Write-Output "::error::dl-helper.exe 无法正常运行"
             exit 1
           }
-          Write-Output "::notice::产物校验通过"
+
+          # ---- 百度能力自检（真实踩过：spec 里有，但产物是旧的核心问题之外的漏打） ----
+          # 事故复现：dist 里的 exe 是 11-23 构建的，而百度支持 12-10 才加，
+          # 源码测试全绿、发给用户的 exe 却对着百度链接回「分享不存在」。
+          # 判据刻意全用 ASCII：CI runner 默认代码页不是 UTF-8，
+          # 中文会按 GBK 解码成乱码，用中文判断必然误报（已实测确认）。
+          $help = (& $cli --help 2>&1) -join "`n"
+          if ($help -notmatch 'Baidu') {
+            Write-Output "::error::产物不含百度支持（--help 里没有 Baidu 标识）"
+            Write-Output "::error::多半是源码改了但没重新构建，检查 dlhelper.spec 的 hiddenimports"
+            exit 1
+          }
+
+          # 端到端：让产物自己去解析一个百度链接。
+          # mis_105 是百度接口专用的 errtype（分享不存在/已失效），
+          # 夸克分支根本不会产出这个字段——所以它出现就说明百度代码真的在包里。
+          # 用假 surl，不联网校验服务端状态，也不触发限流。
+          $out = (& $cli ls "https://pan.baidu.com/s/1abcDEFghiJKLmnop" 2>&1) -join "`n"
+          Write-Output "百度解析输出：$out"
+          if ($out -notmatch 'mis_105') {
+            Write-Output "::error::产物没有走到百度解析分支（没看到 errtype=mis_105）"
+            Write-Output "::error::可能 dlhelper.extract 没打包，百度链接被当成夸克处理"
+            exit 1
+          }
+          Write-Output "::notice::产物校验通过（含百度支持）"
 
       - name: 压缩发布包
         shell: pwsh

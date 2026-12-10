@@ -2,7 +2,7 @@
 
 夸克 / 百度网盘分享链接 → Ghost Downloader 下载任务。托盘常驻 + 命令行两套入口。
 
-交差前：`uv run pytest tests -q`（应输出 249 passed）。
+交差前：`uv run pytest tests -q`（应输出 250 passed）。
 判据用 pytest 输出的 passed/failed 计数，**不要用进程退出码**（Qt 在 Windows 上不可靠）。
 
 ## 规则表
@@ -19,7 +19,7 @@
 | 图标必须真的接上 | `tests/test_icon.py` |
 | 新增模块必须进 spec 的 hiddenimports | `tests/test_packaging.py::TestSpecBundlesBaidu` |
 | `--help` 文案要覆盖两个网盘 | `...::TestCliDescriptionMentionsBaidu` |
-| dist 里的版本必须重新构建过 | 交差前比对 `dist/` 与源码时间（见下） |
+| dist 里的版本必须重新构建过 | 交差前比对 `dist/` 与源码时间；发版时由 release.yml 自检拦 |
 | 单文件不超过 20KB | `.git/hooks/pre-commit` |
 
 ## 这个项目特有的坑
@@ -80,6 +80,9 @@ been destroyed`，打包后直接崩进程且不抛 Python 异常（表现为「
 (Get-ChildItem src/dlhelper -Filter *.py | Sort LastWriteTime -Desc)[0]  # 最新源码时间
 ```
 产物早于源码就必须重跑 `uv run pyinstaller dlhelper.spec --noconfirm --clean`。
+**发版时这条已经是自动的**：`release.yml` 的「校验产物」步骤会直接跑产物验百度能力，
+不过就 exit 1 拦住发布。手动 release 前也可以用同一段命令自查。
+
 验证产物**真的**带百度（别只 grep 字符串，PYZ 里是压缩的）：
 ```powershell
 & dist/dl-helper/dl-helper.exe ls "https://pan.baidu.com/s/1xxxx"
