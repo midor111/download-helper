@@ -12,11 +12,23 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 
 from .baidu_parse import _SIGN_INFO_RE, _sign2
 from .errors import BaiduApiError, BaiduTokenError
 from .models import RemoteFile
+
+
+def _json_list(value: str) -> str:
+    """把单个路径/ID 包成 JSON 数组字符串。
+
+    用 json.dumps 而不是手拼 f'["{path}"]'：
+    文件名里出现引号、反斜杠或中文时，手拼会产生非法 JSON，
+    服务端直接解析失败（看起来像路径不对，实际是转义错了）。
+    """
+    return json.dumps([value], ensure_ascii=False)
 
 TRANSFER_URL = "https://pan.baidu.com/share/transfer"
 BDSTOKEN_URL = (
@@ -149,24 +161,65 @@ class TransferMixin:
         return DirectLink(url=url, file=file, via="transfer", expires_in=8 * 3600)
 
     def _file_dlink_by_path(self, path: str, bdstoken: str) -> str:
-        payload = self._request(
-            "GET",
-            FILEMETAS_URL,
-            params={
-                "target": f'["{path}"]',
-                "dlink": "1",
-                "web": "1",
-                "app_id": "250528",
-                "bdstoken": bdstoken,
-            },
-            headers={"User-Agent": PANHOME_UA, "Cookie": self._cookie_header()},
+        """转存后从自己网盘取直链。
+
+        参数形态是踩过的坑（见 docs/decisions-baidu.md F48）：
+        `/api/filemetas` 上 `target` 要的是**路径数组**（且必须 POST 放 body），
+        `fsids` 要的才是 **fs_id 数组**（GET query）。
+        当时把 fs_id 递给 target 当 GET query 用，服务端拿它当路径查不到文件，
+        回 `31021`（官方定义是 network error）与 `31066`（file does not exist），
+        被误读成「非会员不让下」——不是，是参数错了。
+
+        这里按正确形态依次尝试，第一个拿到 dlink 的就返回。
+        """
+        attempts = (
+            # 形态 A：POST + body，target 是路径（iScript pan.baidu.com.py:1549）
+            (
+                "POST",
+                {"dlink": "1", "web": "1", "app_id": "250528", "bdstoken": bdstoken},
+                {"target": _json_list(path)},
+            ),
+            # 形态 B：GET + query，target 是路径（保持兼容，部分客户端这么用）
+            (
+                "GET",
+                {
+                    "target": _json_list(path),
+                    "dlink": "1",
+                    "web": "1",
+                    "app_id": "250528",
+                    "bdstoken": bdstoken,
+                },
+                None,
+            ),
         )
-        infos = payload.get("info") or []
-        if not infos or not isinstance(infos[0], dict):
-            raise BaiduApiError(
-                FILEMETAS_URL, payload.get("errno"), "转存后取不到文件元信息"
-            )
-        dlink = str(infos[0].get("dlink") or "")
-        if not dlink:
-            raise BaiduApiError(FILEMETAS_URL, None, "未返回 dlink")
-        return dlink
+
+        last_error = ""
+        for method, params, data in attempts:
+            try:
+                payload = self._request(
+                    method,
+                    FILEMETAS_URL,
+                    params=params,
+                    data=data,
+                    headers={"User-Agent": PANHOME_UA, "Cookie": self._cookie_header()},
+                )
+            except BaiduApiError as exc:
+                last_error = str(exc)
+                continue
+
+            infos = payload.get("info") or []
+            if infos and isinstance(infos[0], dict):
+                dlink = str(infos[0].get("dlink") or "")
+                if dlink:
+                    return dlink
+                inner = infos[0].get("errno")
+                last_error = f"info[0].errno={inner}"
+            else:
+                last_error = f"errno={payload.get('errno')}"
+
+        raise BaiduApiError(
+            FILEMETAS_URL,
+            None,
+            f"转存后取不到 dlink（{last_error}）。"
+            "31021/31066 通常是参数形态或路径不对，不是会员限制",
+        )
