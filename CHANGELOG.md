@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.3.6
+
+**配置百度登录态现在只要一条命令。** 同时修正 README 里一堆百度支持之前的旧信息。
+
+### 新增
+
+- **`DownloadHelper.exe --login`** / **`dl-helper login`**：弹出输入框收 BDUSS 与
+  STOKEN，**当场验证登录态是否真的完整**（能否取到 bdstoken），然后写进用户级
+  环境变量。不用再开环境变量面板手敲一长串。
+- **`credential_store.py`**：验证与保存逻辑只有一份，CLI 与托盘共用，
+  避免两处各写一份以后漂移。
+
+### 修复（文档）
+
+- README 的「已知限制」还写着「**仅支持夸克网盘**」——百度支持早就加了，
+  这条会让人以为百度不能用。已改成同时支持两种网盘，并写清大文件的凭证要求与限速。
+- README 补上「什么时候需要配凭证 / 怎么配 / 怎么取消」完整一节，
+  含取 BDUSS/STOKEN 的具体步骤（F12 → Application → Cookies）。
+- README 的项目结构补上 `baidu.py` / `flow.py` / `qr.py` 等新模块。
+
+### 修复（代码，都是实测撞出来的）
+
+- `login` 验证时用 `BaiduClient("1")` 会在 `parse_share_link` 里炸掉，
+  必须给合法占位链接。
+- `sys.stdin` 为 `None` 时 `input()` 抛的是 `RuntimeError` 而不是 `EOFError`，
+  整个命令会崩；两种都兜住。
+- 空输入时退出码错。
+
+### 测试
+
+- 297 passed。新增 `tests/test_login.py` 5 条，注入 bug 精确失败。
+
 ## 0.3.5
 
 **修复打包后图片识别完全不可用**——这是我之前"体积优化"造成的。
