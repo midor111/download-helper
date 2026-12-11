@@ -10,8 +10,9 @@
 - **体积大幅下降**：OCR 栈从 `rapidocr + cv2 + onnxruntime`（189 MB）
   换成 `zxing-cpp + tesserocr`（13 MB）。二维码解码还快了 3~4 倍，
   缩小到 180×162 的截图仍能解。
-- **只剩一个 exe**：`dl-helper.exe` 并入 `DownloadHelper.exe`，
-  命令行走 `DownloadHelper.exe --cli <子命令>`。发布矩阵从两个 zip 变一个。
+- **托盘包也能当命令行用**：`DownloadHelper.exe --cli <子命令>` 具备完整
+  CLI 能力（两个网盘分支、doctor 自检都已验证）。
+  仍保留独立的 `dl-helper` 轻量包（89.4 MB），命令行用户不必下 154 MB 的托盘包。
 - **启动更快**：不再加载 onnxruntime（原来 import 要 960ms）。
 
 ### 修复

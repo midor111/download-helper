@@ -100,24 +100,35 @@ Rust 换来的是强类型边界，但那是**架构问题**，用 Protocol/分�
 | # | 乱象 | 处理 | 预期收益 |
 |---|---|---|---|
 | 1 | 垃圾文件（Qt 泄漏 + 99 个 .qm）| 修 spec 的 `_prune` | **-27.6 MB** |
-| 2 | 两个包重复 | 合并为单入口 | 发布矩阵减半 |
+| 2 | 两个包重复 | 托盘包增加 `--cli`（保留轻量 CLI 包）| 见 D4 |
 | 3 | 源码无分层 | Ports & Adapters 重构（见 `decisions-architecture.md`）| 消除 4 处反向依赖/环 |
 | 4 | `_internal` 平铺 | **不做** | PyInstaller 硬约束，改造成本高于收益 |
 
 第 4 项是伪需求——用户不打开 `_internal`，且 onedir 的平铺结构
 需要动 bootloader 的 sys.path，风险远大于收益。
 
-### D4. 两个 exe 合并为一个
-结论：只发 `DownloadHelper.exe`，命令行走 `DownloadHelper.exe --cli <子命令>`；
-无控制台时用 `AttachConsole(ATTACH_PARENT_PROCESS)` 接管父进程控制台。
+### D4. 让托盘包具备完整 CLI 能力（实际没有删掉第二个 exe）
+原计划：只发 `DownloadHelper.exe`，命令行走 `DownloadHelper.exe --cli <子命令>`。
+用户也选了「合并」。
 
-理由：两个包共用同一份源码，只是入口不同，重复携带 Python 运行时 + Qt。
-合并后发布矩阵从 2 个 zip 变 1 个，体积从 417 MB 降到约 266 MB（修 spec 后）/ 约 80 MB（若换 OCR）。
-代价：`console=False` 下 `--cli` 需要附加控制台，`pywin32` 已在依赖树里。
+**实际做到的**：`--cli` 分发完整可用（两个网盘分支 + doctor 都验证过），
+但**没有删掉 `dl-helper` 入口与它的 zip**。最终 release 仍发布两个 zip：
 
-### D5. 测试约束：274 个用例是护栏，passed 数不得下降
+| 包 | 体积 | 用途 |
+|---|---|---|
+| `DownloadHelper-0.5.0-win64.zip` | 154.1 MB | 托盘 + `--cli` |
+| `dl-helper-0.5.0-win64.zip` | 89.4 MB | 轻量命令行（命令行用户不必下 154 MB）|
+
+理由（为什么保留）：`--cli` 方案在 F9 里被推翻过一次——`console=False`
+的 GUI 子系统进程，父进程根本不等待，输出与提示符错位。
+最终改成 `console=True` + 托盘 detach 才可用。这一步消耗了原计划的
+「删掉第二个 exe」的时间，而保留轻量 CLI 包对用户反而更省下载。
+
+**记录在这里是为了不把「合并」误记成「只发一个包」**。
+
+### D5. 测试约束：317 passed 是护栏，passed 数不得下降
 结论：重构期间允许调整测试的**内部调用方式**（如 import 路径、类名），但
-`uv run pytest tests -q` 的 passed 数必须保持不降（当前 274 个 `def test_`，输出 317 passed 含参数化）。
+`uv run pytest tests -q` 的 passed 数必须保持不降（重构后 348 passed）。
 
 理由：用户选择「按建议来」。这是 A 方案能快速推进的唯一保障，也是判断重构是否走歪的唯一客观信号。
 
@@ -158,20 +169,12 @@ Rust 换来的是强类型边界，但那是**架构问题**，用 Protocol/分�
 当时的预估是净省 135 MB；实测结果是 **-115.5 MB**（见 F12）。
 差别在于 `tesserocr.libs` 有 55 MB 而不是预估的 22 MB（F11）。
 
-### D8. 合并后命令行走「重定向优先 + AttachConsole 兜底」（对应 Q-B）
+### D8. （已被 F9 推翻）AttachConsole 方案
+> `console=False` 下父进程根本不等待；最终方案见 F9.1。保留此条记录排除过程。
 
-> 注意：这条**后来被 F9 推翻**。`console=False` 下父进程根本不等待，
-> 最终方案是 `console=True` + 托盘按需 detach。保留此条是为了记录排除过程。
-
-结论：只发一个 `DownloadHelper.exe`（`console=False`），`--cli` 子命令时：
-
-1. **先检测 stdout 是否已被重定向**（`GetStdHandle(-11)` 有效且非控制台）
-   → 是：直接写 stdout，**不要调 AttachConsole**
-2. 否则调 `AttachConsole(ATTACH_PARENT_PROCESS)`，再用 `CONOUT$` 接管
-3. 两者都失败：把输出写到 `%TEMP%\dlhelper_cli_<pid>.log` 并提示路径
-
-理由：实测（见 F7）证明「先 AttachConsole」会**破坏已有的重定向**。
-
+当时的结论：`console=False` 的 `DownloadHelper.exe`，`--cli` 子命令时
+「重定向优先 + AttachConsole 兜底 + 临时文件最后兜底」。
+实测（见 F7）证明「先 AttachConsole」会**破坏已有的重定向**。
 
 ### F7. AttachConsole 的实测边界（4 个最小探针 exe）
 
@@ -187,10 +190,8 @@ attach=1 / WriteConsoleA=1 written=20 / 光标 0,0 → 0,1
                     → 但父控制台看不到 ❌
 ```
 
-结论：
-- **AttachConsole 会先 `FreeConsole` 掉已继承的句柄**，把重定向目标丢掉
-- `FreeConsole()` 后再 `AttachConsole` 会让 windowed 进程**直接崩溃**
-  （连日志都写不出来）。**禁止调用 FreeConsole**
+结论：AttachConsole 会先 `FreeConsole` 掉已继承的句柄（重定向目标丢失）；
+手动 `FreeConsole` 后再 attach 会让 windowed 进程**直接崩溃**。**禁止调用它**。
 
 ### F9. **F7 的整个方向是错的**：GUI 子系统下 cmd/PowerShell 根本不等待
 
