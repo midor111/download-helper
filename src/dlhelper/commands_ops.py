@@ -189,6 +189,31 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         ok = False
         print(f"[FAIL] 下载器  {type(exc).__name__}: {exc}")
 
+    # 网盘支持：不是「模块在就算」，要把注册表里真实认领的网盘打出来，
+    # 并当场验证「链接能被对应网盘认领」。
+    #
+    # 为什么要有这一项：解析器支持了但没注册进注册表时，代码一行不报错，
+    # 用户粘了链接只会得到「没有可用的解析器处理这个链接」——
+    # 从这句报错完全看不出是漏了注册还是网盘不支持。
+    try:
+        from .adapters.netdisk import register_builtin_providers
+        from .core.netdisks import NETDISKS
+        from .ports.provider import registry
+
+        register_builtin_providers()
+        probed: list[str] = []
+        for spec in NETDISKS:
+            sample = spec.url_template.format(key="selfcheck")
+            factory = registry.find(sample)
+            name = getattr(factory, "name", None)
+            probed.append(f"{spec.label}={name or '缺失'}")
+            if name != spec.name:
+                ok = False
+        print(f"[{'OK' if ok else 'FAIL'}]   网盘    {len(registry.names)} 个：{' '.join(probed)}")
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        print(f"[FAIL] 网盘    {type(exc).__name__}: {exc}")
+
     print("-" * 60)
     print("全部可用" if ok else "有组件不可用，见上面的 [FAIL]")
     return 0 if ok else 1

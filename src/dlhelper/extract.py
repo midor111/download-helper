@@ -1,4 +1,4 @@
-"""输入解析：从任意文本或图片里提取夸克分享链接与提取码。
+"""输入解析：从任意文本或图片里提取各网盘分享链接与提取码。
 
 支持的输入形态（都是实测见过的真实格式）：
     我用夸克网盘给你分享了「夸克网盘使用指南.pdf」，点击链接或复制整段内容，
@@ -8,7 +8,9 @@
     纯 key：e7e9d4847ff7（仅在明确要求时使用）
 
 设计取舍：
-- 同时识别 pan.quark.cn/s/<key> 与 pan.baidu.com/s/1<surl>，不猜其他网盘。
+- 链接形态只在 `core/netdisks.py` 定义一次，这里按那张表扫，不重复写正则。
+  加网盘时「解析器支持了、输入解析没跟上」是踩过的坑（界面报「没有找到
+  网盘分享链接」，其实解析器早就支持了）。
 - 提取码必须邻近链接（同一行或紧邻的上下文），否则可能抓到无关数字。
 - 图片先解二维码，再退回 OCR；两条都失败不抛异常，返回空结果并给出原因。
 """
@@ -18,15 +20,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-# 夸克分享链接：key 是字母数字，长度通常 8~16
-SHARE_PATTERN = re.compile(r"pan\.quark\.cn/s/([A-Za-z0-9]{6,32})", re.IGNORECASE)
+from .core.netdisks import BY_NAME as NETDISKS_BY_NAME
+from .core.netdisks import NETDISKS, label_of, netdisk_of_url, supported_links_text
 
-# 百度分享：surl 必须以 1 开头（wxlist 少这个前缀直接 errno=2），
-# 也可能出现在 /wap/init?surl= 形式里。
-BAIDU_PATTERN = re.compile(
-    r"(?:pan\.baidu\.com/s/|/wap/init[^\s]*?surl=)(1[A-Za-z0-9_\-]{6,64})",
-    re.IGNORECASE,
-)
+# 链接形态统一来自 core/netdisks.py 的表，这里只是取引用。
+SHARE_PATTERN = re.compile(NETDISKS_BY_NAME["quark"].pattern, re.IGNORECASE)
+BAIDU_PATTERN = re.compile(NETDISKS_BY_NAME["baidu"].pattern, re.IGNORECASE)
 
 # 提取码写法多样：提取码:abcd / 提取码 abcd / 密码：abcd / ?pwd=abcd / 码:abcd
 PWD_PATTERNS = (
@@ -47,9 +46,15 @@ class ShareRef:
 
     @property
     def url(self) -> str:
-        if self.netdisk == "baidu":
-            return f"https://pan.baidu.com/s/{self.key}"
-        return f"https://pan.quark.cn/s/{self.key}"
+        """按网盘重建标准分享地址。
+
+        必须逐家还原：不同网盘的路径形态不同（百度要 `1` 前缀、
+        蓝奏云是一层路径、夸克是 `/s/`），用一条模板拼会拼出打不开的链接。
+        """
+        spec = NETDISKS_BY_NAME.get(self.netdisk or "quark")
+        if spec is None:
+            return f"https://pan.quark.cn/s/{self.key}"
+        return spec.url(self.key)
 
     def __str__(self) -> str:
         return self.url + (f"  码:{self.password}" if self.password else "")
@@ -79,9 +84,30 @@ class ExtractResult:
         return bool(self.items)
 
 
+#: 判断「附近有没有另一条链接」用的标记。新加网盘要在这里补一个域，
+#: 否则「夸克链接 + 换行 + UC 链接 提取码: xxxx」会把 UC 的提取码错配给夸克。
+_NETDISK_HOSTS = (
+    "pan.quark.cn",
+    "pan.baidu.com",
+    "drive.uc.cn",
+    "fast.uc.cn",
+    "ilanzou.com",
+    "feijipan.com",
+    "feijix.com",
+    "lanzou.com",
+    "lanzoui.com",
+    "lanzoux.com",
+    "lanzoup.com",
+    "lanzn.com",
+)
+
+#: 截断窗口时也要认出来：http(s) 在最后，覆盖其余未列出的形态。
+_LINK_MARKERS = (*_NETDISK_HOSTS, "http://", "https://")
+
+
 def _clip_at_next_link(tail: str) -> str:
     """把窗口截到下一条分享链接之前，避免串到别的链接的提取码。"""
-    for marker in ("pan.quark.cn", "pan.baidu.com", "http://", "https://"):
+    for marker in _LINK_MARKERS:
         pos = tail.find(marker)
         if pos >= 0:
             tail = tail[:pos]
@@ -102,7 +128,7 @@ def _clip_after_prev_link(head: str) -> str:
         head = head[nl + 1 :]
 
     # 同一行内如果还残留链接本体，只保留其后部分
-    for marker in ("pan.quark.cn", "pan.baidu.com"):
+    for marker in _NETDISK_HOSTS:
         pos = head.rfind(marker)
         if pos >= 0:
             rest = head[pos:]
@@ -163,12 +189,16 @@ def netdisk_of(share: object) -> str:
     """判断一个分享引用属于哪个网盘。
 
     网盘判断只在这里：命令行分流、界面文案都调它，避免各写一套字符串匹配。
+
+    优先用对象自带的 `netdisk` 字段（`extract_from_text` 已经判定过）；
+    拿不到才按 URL 反查。**不要**再用「是不是百度」这种二元判断：
+    网盘已经不止两家，那样会把 UC / 蓝奏云全部当成夸克。
     """
     explicit = getattr(share, "netdisk", "")
     if explicit:
         return explicit
     target = getattr(share, "url", None) or str(share or "")
-    return "baidu" if "pan.baidu.com" in target else "quark"
+    return netdisk_of_url(target) or "quark"
 
 
 def extract_from_text(text: str, *, source: str = "text") -> ExtractResult:
@@ -179,13 +209,25 @@ def extract_from_text(text: str, *, source: str = "text") -> ExtractResult:
     items: list[ShareRef] = []
     seen: set[tuple[str, str, str]] = set()
 
-    # 两种网盘用同一套规则抽提取码，只是 pattern 与 netdisk 不同。
-    for netdisk, pattern in (("quark", SHARE_PATTERN), ("baidu", BAIDU_PATTERN)):
+    # 所有网盘共用同一套提取码规则，只是 pattern 与 netdisk 标识不同。
+    #
+    # 按「区间先到先得」认领，而不是每个正则各扫一遍全篇：
+    # `ilanzou.com/s/XXX` 里有一整段 `lanzou.com/s/XXX`（`i` + `lanzou.com`），
+    # 普通蓝奏云的正则必然能匹配上它，抠出来的 key 恰好也是 `XXX`——
+    # 于是同一个链接产出两条结果，其中一条指向错误的网盘（实测踩到）。
+    # 让先开始的那个区间占位，后来者只要有重叠就跳过。
+    taken: list[tuple[int, int]] = []
+    for spec in NETDISKS:
+        pattern = re.compile(spec.pattern, re.IGNORECASE)
         for match in pattern.finditer(text):
+            start, end = match.span()
+            if any(start < used_end and used_start < end for used_start, used_end in taken):
+                continue
+            taken.append((start, end))
             key = match.group(1)
-            password = _find_password(text, match.start(), match.end())
+            password = _find_password(text, start, end)
             ref = ShareRef(
-                key=key, password=password, source=source, netdisk=netdisk,
+                key=key, password=password, source=source, netdisk=spec.name,
             )
             marker = (ref.netdisk, ref.key, ref.password)
             if marker in seen:
@@ -195,8 +237,7 @@ def extract_from_text(text: str, *, source: str = "text") -> ExtractResult:
 
     if not items:
         return ExtractResult(
-            reason=("没有找到网盘分享链接（支持 https://pan.quark.cn/s/xxxx "
-                    "与 https://pan.baidu.com/s/1xxxx）"),
+            reason=f"没有找到网盘分享链接（支持 {supported_links_text()}）",
             raw_text=text[:200],
         )
     return ExtractResult(items=items, raw_text=text[:200])

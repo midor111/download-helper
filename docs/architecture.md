@@ -28,9 +28,31 @@ core ← ports ← app ← adapters / ui / cli / infra
 
 1. 在 `adapters/netdisk/` 写一个 `ProviderFactory`（含 `url_pattern` / `suitable` / `create`）
 2. 在 `registry.py` 里 `registry.register(...)` 一行
+3. 在 `core/netdisks.py` 补一条链接形态（输入解析与注册表**共用那张表**）
 
 **不需要改编排层、不需要改 `cli`、不需要改 `downloader`。**
 这是参考 yt-dlp 的 `InfoExtractor` + `_VALID_URL` 范式。
+
+第 3 步是 2026-12-11 加网盘时才显式化的：之前 `extract.py` 里自己写了一份
+正则，和注册表那份各改各的，于是出现过「解析器支持了、输入解析没跟上」——
+用户粘链接，界面回「没有找到网盘分享链接」。
+
+### 当前支持的六个网盘
+
+| 网盘 | 标识 | 入口文件 |
+|---|---|---|
+| 夸克 | `quark` | `quark_adapter.py` → `quark.py` |
+| 百度 | `baidu` | `baidu_adapter.py` → `baidu.py` |
+| UC | `uc` | `uc.py` |
+| 蓝奏云 | `lanzou` | `lanzou.py` |
+| 蓝奏云优享 | `ilanzou` | `ilanzou.py` → `panshare.py` |
+| 小飞机盘 | `feijipan` | `feijipan.py` → `panshare.py` |
+
+优享与飞机盘接口逐字相同，共用 `panshare.py` 一个基类，
+两个子类各自只声明 `name` 与 `site`——**不复制第二份实现**（复制的那份会漂移，
+由 `test_provider_ports.py::test_ilanzou_and_feijipan_differ_only_in_site` 守着）。
+
+接口事实与踩坑见 [decisions-netdisks.md](decisions-netdisks.md)。
 
 ### 兼容垫片
 

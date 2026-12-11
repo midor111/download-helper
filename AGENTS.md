@@ -1,8 +1,9 @@
 # AGENTS.md
 
-夸克 / 百度网盘分享链接 → Ghost Downloader 下载任务。托盘常驻 + 命令行两套入口。
+六个网盘（夸克 / 百度 / UC / 蓝奏云 / 蓝奏云优享 / 小飞机盘）分享链接
+→ Ghost Downloader 下载任务。托盘常驻 + 命令行两套入口。
 
-交差前：`uv run pytest tests -q`（应输出 **343 passed**）。
+交差前：`uv run pytest tests -q`（应输出 **422 passed**）。
 判据用 passed/failed 计数，**不要用进程退出码**（Qt 在 Windows 上不可靠）。
 
 ## 规则表
@@ -28,6 +29,9 @@
 | `--help` 文案要覆盖两个网盘 | `test_packaging.py::TestCliDescriptionMentionsBaidu` |
 | 产物里不许有被裁剪的 Qt 大件 | `test_packaging.py::TestBuiltArtifactsAreClean` |
 | 依赖方向必须单向 | `test_layering.py` |
+| 新网盘链接只能被一个网盘认领 | `test_netdisks.py::test_ilanzou_link_not_claimed_twice` |
+| 新网盘 Provider 必须实现端口全部成员 | `test_provider_ports.py` |
+| CLI 必须把新网盘链接交给对应客户端（不是夸克） | `test_cli_routing.py` |
 | 单文件不超过 20KB | `.git/hooks/pre-commit` |
 
 ## 这个项目特有的坑
@@ -57,6 +61,19 @@
 | 夸克 4 位数字提取码 | 别把 `2023` 当年份过滤；排除规则是「纯数字且长度 > 4」 |
 | 百度 `/share/wxlist` 少一个 query 就 9019 | `channel/version/clienttype/web` 缺一不可；`sharedownload` 的 clienttype 只能 0 或省略 |
 | 百度完全不带 Cookie 也 9019 | 先 `GET pan.baidu.com` 取匿名 Cookie（`_ensure_anon_cookie()`） |
+
+### 新网盘：三家踩过的坑（细节见 docs/decisions-netdisks.md）
+
+| 坑 | 正解 |
+|---|---|
+| AES 密钥是**两层**的，配的是 Base64 密文 | 先 AES 解一层；测试断言解出的明文，抄错一位不报错只是签名全错 |
+| 蓝奏云反爬中间页是 **HTTP 200 + 正常 HTML** | 认 `var arg1='...'` 并带 `acw_sc__v2` 重放，否则表现为「解析成功但 0 个文件」 |
+| 蓝奏云路径只有**一层** | 正则 `/(?:s/)?key`，写成 `/s?/` 会全部漏掉 |
+| `ilanzou.com` 含 `lanzou.com` | 提取用区间先到先得；只加 exclude 不够（子串片段认不出来） |
+| 优享与飞机盘接口逐字相同 | 一个基类 + 两张常量表，**不要**复制两份（复制的那份一定会漂移） |
+| 飞机盘要先打 `buy/vip/list` 且 uuid 必须 21 位 | 见 `panshare.py::open()` 与 `_new_uuid()` |
+| UC 列目录是 `transfer_share/detail` 不是 `sharepage/detail` | 与夸克同源但接口名不同，别照抄夸克 |
+| CLI 走 `client_factory.make_client`，曾是「只认百度、其余夸克」 | 已改成走注册表；加网盘时**必须**确认 CLI 也认（否则回「分享不存在」） |
 
 ### 百度：大文件走「转存 + filemetas」
 ≥50MB 必须转存后再取链，需 BDUSS+STOKEN。参数形态极易写错
@@ -90,14 +107,17 @@
 core ← ports ← app ← adapters / ui / cli / infra
 ```
 `core` 零依赖，`ports` 只依赖 `core`，`app` 不能 import `ui`/`cli`/`adapters`。
-加网盘 = 写一个 `ProviderFactory` + `registry.register()` 一行，不动编排层。
+加网盘 = 写一个 `ProviderFactory` + `registry.register()` 一行，
+再在 `core/netdisks.py` 补一条链接形态，不动编排层。
+（2026-12-11 加 UC / 蓝奏云 / 优享 / 小飞机盘时实测验证了这个承诺：
+`app/`、`downloader.py`、`flow.py` 一行没改。）
 `ports` 需要注册内置网盘时用 `set_bootstrap()` 钩子，别 import `adapters`。
 细节与历史见 [docs/decisions-architecture.md](docs/decisions-architecture.md)。
 
 ## 改代码前
 
-- **改解析逻辑**：先读 `docs/decisions-quark.md` / `docs/decisions-baidu.md`（F 编号实测依据），
-  改完用 `tools/probes/` 复验。
+- **改解析逻辑**：先读 `docs/decisions-quark.md` / `docs/decisions-baidu.md` /
+  `docs/decisions-netdisks.md`（F 编号实测依据），改完用 `tools/probes/` 复验。
 - **写新函数 / 新规则前**：先搜项目里有没有现成的，不要重复定义。
 - **新增回归测试**：必须证明它会失败——注入 bug → FAILED → 恢复 → PASSED
   （参考 `tools/verify/prove_*.py`）。
@@ -110,6 +130,7 @@ core ← ports ← app ← adapters / ui / cli / infra
 - `tests/` 只放**离线**测试；`tools/probes/` 需联网的接口探针；
   `tools/verify/` 截图与 prove-it 脚本
 - `docs/`：`architecture.md` 结构、`packaging.md` 打包、
-  `decisions-*.md` 各链路的 F 编号实测事实、`images/` 截图
+  `decisions-*.md` 各链路的 F 编号实测事实（新增网盘见 `decisions-netdisks.md`）、
+  `images/` 截图
 - `assets/icon.ico`（16~256 各档）与 `assets/tessdata/`（OCR 语言包）。
   改图标跑 `tools/make_icon.py`，不要手改 png。

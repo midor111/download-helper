@@ -2,7 +2,9 @@
 
 <img src="assets/icon_256.png" width="96" alt="Download Helper 图标">
 
-把「夸克网盘分享链接 → 文件下载完成」从五步手动操作压缩成一步。
+把「网盘分享链接 → 文件下载完成」从五步手动操作压缩成一步。
+
+支持夸克、百度、UC、蓝奏云、蓝奏云优享、小飞机盘六个网盘。
 
 复制一条分享链接，剩下的交给它。
 
@@ -283,7 +285,21 @@ tools/
 
 ## 已知限制
 
-- **支持夸克与百度两种分享链接**，其他网盘（阿里、115、天翼等）不支持。
+- **支持六个网盘**：夸克、百度、UC、蓝奏云、蓝奏云优享、小飞机盘。
+  其他网盘（阿里、115、天翼等）不支持。
+
+  | 网盘 | 分享链接形态 |
+  |---|---|
+  | 夸克 | `https://pan.quark.cn/s/xxxx` |
+  | 百度 | `https://pan.baidu.com/s/1xxxx` |
+  | UC | `https://drive.uc.cn/s/xxxx` / `https://fast.uc.cn/s/xxxx` |
+  | 蓝奏云 | `https://www.lanzou.com/xxxx`（也认 lanzoui / lanzoux / lanzoup / lanzn 等变体） |
+  | 蓝奏云优享 | `https://www.ilanzou.com/s/xxxx` |
+  | 小飞机盘 | `https://www.feijipan.com/s/xxxx` / `https://www.feijix.com/s/xxxx` |
+
+  **UC 已用真实分享端到端验证**（5 个文件 / 5.75GB，完整下载落盘且大小一致）。
+  蓝奏云 / 蓝奏云优享 / 小飞机盘已实现解析与取直链且能连通服务端，
+  但尚未用真实分享跑通完整下载（见 `docs/decisions-netdisks.md` 的「已知未验证项」）。
 - **百度大文件需要配登录态**（见上面「百度网盘：什么时候需要配」）。不配只能下
   ≤ 约 48MB 的文件。
 - **百度免费账号下载很慢**：约 100–300 KB/s，建议并发 1、单次分片 ≤5MB。
