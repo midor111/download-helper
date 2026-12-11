@@ -59,7 +59,12 @@ class MainWindow(QWidget):
         title.setObjectName("TitleLabel")
         root.addWidget(title)
 
-        subtitle = QLabel("复制夸克或百度分享链接即自动处理，也可以直接粘贴到下面")
+        # 文案必须与实际支持一致：这里写「夸克或百度」会让用户以为
+        # 贴了蓝奏云 / UC 链接不会生效（而它其实会）。
+        subtitle = QLabel(
+            "复制夸克 / 百度 / UC / 蓝奏云 / 蓝奏云优享 / 小飞机盘 分享链接即自动处理，"
+            "也可以直接粘贴到下面"
+        )
         subtitle.setObjectName("HintLabel")
         root.addWidget(subtitle)
 
@@ -68,7 +73,8 @@ class MainWindow(QWidget):
         input_row.setSpacing(10)
         self.input = QLineEdit()
         self.input.setPlaceholderText(
-            "粘贴分享链接，例如 https://pan.quark.cn/s/xxxx 或 https://pan.baidu.com/s/1xxxx"
+            "粘贴分享链接，例如 https://pan.quark.cn/s/xxxx、"
+            "https://drive.uc.cn/s/xxxx、https://www.lanzou.com/xxxx"
         )
         self.input.returnPressed.connect(self._on_parse_clicked)
         input_row.addWidget(self.input, 1)
@@ -199,8 +205,9 @@ class MainWindow(QWidget):
         if not result.ok:
             self.set_status(f"无法识别：{result.reason}")
             return
+        # manual=True：用户点了按钮就是明确要重来，不能被 30 秒去重挡掉
         for ref in result.items:
-            self.tray_app._dispatch(ref)
+            self.tray_app._dispatch(ref, manual=True)
 
     def _on_clipboard(self) -> None:
         from . import extract as ex
@@ -210,7 +217,7 @@ class MainWindow(QWidget):
             self.set_status(f"剪贴板里没有可用链接：{result.reason}")
             return
         for ref in result.items:
-            self.tray_app._dispatch(ref)
+            self.tray_app._dispatch(ref, manual=True)
 
     def _on_image(self) -> None:
         """选图识别。

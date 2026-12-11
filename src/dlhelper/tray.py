@@ -252,22 +252,31 @@ class TrayApp(QObject):
             self.notify("没有可用链接", result.reason)
             return
         for ref in result.items:
-            self._dispatch(ref)
+            self._dispatch(ref, manual=True)
 
-    def handle_text(self, text: str) -> None:
+    def handle_text(self, text: str, *, manual: bool = False) -> None:
         result = ex.extract_from_text(text, source="clipboard")
         if not result.ok:
             return
         for ref in result.items:
-            self._dispatch(ref)
+            self._dispatch(ref, manual=manual)
 
     # ---------- 分派 ----------
 
-    def _dispatch(self, ref: ShareRef) -> None:
+    def _dispatch(self, ref: ShareRef, *, manual: bool = False) -> None:
+        """把一条链接交给解析流程。
+
+        manual=True 表示这次是用户**明确发起**的：点「解析」、选图识别、
+        拖文件进托盘、菜单「立即解析剪贴板」。去重闸门只拦自动轮询。
+
+        为什么必须区分（真实反馈 2026-12-11）：勾选窗口关掉后，再解析同一条
+        链接，界面停在上一句状态、也不再弹窗——30 秒去重把它静默吃掉了。
+        用户重新点一次就是「我要重来」，不该被去重挡住。
+        """
         key = f"{ref.key}:{ref.password}"
         now = time.time()
         last = self._recent.get(key, 0.0)
-        if now - last < DEDUPE_SECONDS:
+        if not manual and now - last < DEDUPE_SECONDS:
             return
         self._recent[key] = now
 
@@ -277,6 +286,14 @@ class TrayApp(QObject):
 
         self.notify("发现分享", str(ref))
         self.share_detected.emit(ref)
+
+    def forget(self, ref: ShareRef) -> None:
+        """把一条链接从去重记录里摘掉。
+
+        取消勾选等于什么都没做，紧接着重新解析同一条链接必须能再弹窗；
+        记录不清掉的话，自动入口（剪贴板轮询）还会被闸门挡住。
+        """
+        self._recent.pop(f"{ref.key}:{ref.password}", None)
 
     # ---------- 图片 ----------
 
@@ -309,7 +326,7 @@ class TrayApp(QObject):
                 result = ex.extract_from_text(text, source="drag")
                 if result.ok:
                     for ref in result.items:
-                        self._dispatch(ref)
+                        self._dispatch(ref, manual=True)
                 else:
                     self.set_status(f"没有找到链接：{result.reason}")
                     self.notify("没有找到链接", f"{path.name}：{result.reason}")
@@ -348,7 +365,7 @@ class TrayApp(QObject):
             return
         self.set_status(f"已从图片识别到 {len(result.items)} 个链接")
         for ref in result.items:
-            self._dispatch(ref)
+            self._dispatch(ref, manual=True)
 
     # ---------- 其他 ----------
 
@@ -477,5 +494,8 @@ class TrayApp(QObject):
         self.app.quit()
 
     def run(self) -> int:
-        self.notify("Download Helper 已启动", "复制夸克或百度分享链接即可自动处理")
+        self.notify(
+            "Download Helper 已启动",
+            "复制夸克 / 百度 / UC / 蓝奏云 / 优享 / 小飞机盘 分享链接即可自动处理",
+        )
         return self.app.exec()

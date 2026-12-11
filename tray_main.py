@@ -204,9 +204,23 @@ def main() -> int:
         runner.finished.connect(lambda name: _log(f"任务完成: {name}"))
         runner.failed.connect(lambda name, err: _log(f"任务失败 {name}: {err}"))
 
+        # 勾选窗口是 exec() 出来的嵌套事件循环：用户连点两次「解析」会叠出
+        # 两个窗口。以前靠 30 秒去重顺手挡住了，现在手动入口不再被去重拦，
+        # 就得自己守这道门。
+        picking = {"active": False}
+
+        def _release() -> None:
+            """放行下一次解析。任何出口都要调，否则界面永远说「已经有窗口开着」。"""
+            picking["active"] = False
+
         def on_share(ref: object) -> None:
             """主线程回调：先解析（后台），再勾选（主线程），最后下载（后台）。"""
             _log(f"检测到分享: {ref}")
+            if picking["active"]:
+                _log(f"已有勾选窗口，忽略重复请求: {ref}")
+                app.set_status("已有一个选择文件的窗口开着，请先处理它")
+                return
+            picking["active"] = True
             app.set_status(f"正在解析 {ref}")
 
             def parse_work() -> None:
@@ -218,31 +232,40 @@ def main() -> int:
                     tree, stoken = parse_share_only(share, password, return_session=True)
                 except Exception as exc:  # noqa: BLE001
                     _log(f"解析失败: {exc}")
+                    _release()
                     app.after(lambda: app.notify("解析失败", str(exc)[:120]))
                     app.after(lambda: app.set_status("就绪"))
                     return
 
                 # 解析完成，回主线程弹勾选窗口
-                app.after(lambda: pick_and_download(tree, share, password, stoken))
+                app.after(lambda: pick_and_download(ref, tree, share, password, stoken))
 
             runner.submit(f"解析 {ref}", parse_work)
 
-        def pick_and_download(tree, share: str, password: str, stoken: str) -> None:
-            """主线程：弹勾选窗口（Qt 控件必须在这里创建）。"""
-            if not tree or not tree.files:
-                app.notify("没有文件", "这个分享里没有可下载的文件")
-                app.set_status("就绪")
-                return
+        def pick_and_download(ref, tree, share: str, password: str, stoken: str) -> None:
+            """主线程：弹勾选窗口（Qt 控件必须在这里创建）。
 
-            # 显式注入选文件实现，不再让 flow 反向 import cli
-            from dlhelper.cli import _choose_files
+            取消时必须 forget(ref)：去重记录留着的话，紧接着再解析同一条
+            链接会被闸门挡住，界面就停在「已取消」不动（真实反馈 2026-12-11）。
+            """
+            try:
+                if not tree or not tree.files:
+                    app.notify("没有文件", "这个分享里没有可下载的文件")
+                    app.set_status("就绪")
+                    return
 
-            args = _TrayArgs(folder=app.folder or output_folder)
-            files, folder = _choose_files(tree, args.folder, args)
-            if files is None:
-                app.set_status("已取消")
-                app.notify("已取消", "没有选择任何文件")
-                return
+                # 显式注入选文件实现，不再让 flow 反向 import cli
+                from dlhelper.cli import _choose_files
+
+                args = _TrayArgs(folder=app.folder or output_folder)
+                files, folder = _choose_files(tree, args.folder, args)
+                if files is None:
+                    app.forget(ref)
+                    app.set_status("已取消　·　可以再解析一次")
+                    app.notify("已取消", "没有选择任何文件")
+                    return
+            finally:
+                _release()
 
             if folder:
                 app.sync_folder(folder)

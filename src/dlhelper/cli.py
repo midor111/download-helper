@@ -322,8 +322,10 @@ def cmd_tray(args: argparse.Namespace) -> int:
 
         parsed = extract_from_text(args.share)
         if parsed.ok:
+            # manual=True：命令行里点名给的链接就是用户明确要处理的，
+            # 不该被剪贴板轮询用的 30 秒去重挡掉
             for ref in parsed.items:
-                app._dispatch(ref)
+                app._dispatch(ref, manual=True)
         else:
             print(f"传入的链接无法识别：{parsed.reason}", file=sys.stderr)
 
@@ -365,7 +367,11 @@ def build_parser() -> argparse.ArgumentParser:
         prog="dl-helper",
         # ASCII 的 "Quark / Baidu" 不是装饰：CI 自检要在 GBK 代码页下判断
         # 产物是否真的带百度，中文会乱码，英文标识不会。
-        description="夸克 / 百度网盘分享解析 Quark / Baidu（列文件树 / 取直链）",
+        #
+        # 新增 UC / 蓝奏云 / 优享 / 小飞机盘后这里也要跟着改：用户第一眼
+        # 看的就是这行，漏掉哪家都会被理解成「不支持」。
+        # 但 "Quark / Baidu" 这两个 ASCII 标识**不能删**——release 自检靠它们。
+        description="夸克 / 百度 / UC / 蓝奏云 / 优享 / 小飞机盘 分享解析 Quark / Baidu / UC / Lanzou（列文件树 / 取直链）",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
