@@ -71,7 +71,6 @@ class TestStatusNeverLiesAboutDownloading:
         monkeypatch.setattr(
             flow, "parse_share_only", lambda *a, **k: _FakeTree(files)
         )
-        monkeypatch.setattr(cli, "_choose_files", lambda tree, folder, args: (files, folder))
         monkeypatch.setattr(
             flow,
             "download_tree",
@@ -80,7 +79,11 @@ class TestStatusNeverLiesAboutDownloading:
 
         ref = type("R", (), {"url": "https://pan.baidu.com/s/1abcdefg", "password": "rh5v", "key": "x"})()
         flow._handle_share_interactive(
-            ref, _fake_args(tmp_path), on_status=statuses.append
+            ref,
+            _fake_args(tmp_path),
+            # 重构后 choose 是注入的，不再靠 monkeypatch cli._choose_files
+            choose=lambda tree, folder: (files, folder),
+            on_status=statuses.append,
         )
         return statuses
 
@@ -105,7 +108,6 @@ class TestStatusNeverLiesAboutDownloading:
         files = [_FakeFile("a.rar")]
 
         monkeypatch.setattr(flow, "parse_share_only", lambda *a, **k: _FakeTree(files))
-        monkeypatch.setattr(cli, "_choose_files", lambda tree, folder, args: (files, folder))
 
         def fake_download(*a, **k):
             seen_before_download.extend(statuses)
@@ -115,7 +117,12 @@ class TestStatusNeverLiesAboutDownloading:
         monkeypatch.setattr(flow, "download_tree", fake_download)
 
         ref = type("R", (), {"url": "https://pan.quark.cn/s/abc123", "password": "", "key": "abc123"})()
-        flow._handle_share_interactive(ref, _fake_args(tmp_path), on_status=statuses.append)
+        flow._handle_share_interactive(
+            ref,
+            _fake_args(tmp_path),
+            choose=lambda tree, folder: (files, folder),
+            on_status=statuses.append,
+        )
 
         joined = " | ".join(seen_before_download)
         assert any("已解析" in s for s in seen_before_download), (

@@ -25,18 +25,74 @@ import tempfile  # noqa: E402
 os.environ.setdefault("DLHELPER_HOME", tempfile.mkdtemp(prefix="dlhelper_test_"))
 
 
+def _fake_provider_class(client_factory):
+    """把旧的 FakeClient 包成 Provider（重构后 download_tree 走端口，不走 client_factory）。
+
+    为什么要这层包装：`download_tree` 现在通过 `app.download.make_provider`
+    拿 provider，不再直接 `new QuarkClient`。测试要注入，就得注入一个
+    满足 `Provider` 协议的对象，而不是一个裸 client。
+    """
+
+    class FakeProvider:
+        name = "fake"
+
+        def __init__(self) -> None:
+            self._c = client_factory()
+
+        @property
+        def share_key(self):
+            return self._c.share_key
+
+        def open(self) -> None:
+            self._c.__enter__()
+
+        def close(self) -> None:
+            self._c.__exit__()
+
+        def list_files(self):
+            return self._c.list_files()
+
+        def get_direct_link(self, item):
+            return self._c.get_direct_link(item)
+
+        def download_headers(self, link):
+            return self._c.download_headers(link)
+
+        @property
+        def session_token(self):
+            return getattr(self._c, "stoken", "")
+
+        def adopt_session(self, token):
+            # 转发给底层 client 的 adopt_session，不要直接赋 stoken：
+            # 有的测试就是靠这个方法的副作用来观察「令牌有没有传下去」
+            adopt = getattr(self._c, "adopt_session", None)
+            if callable(adopt):
+                adopt(token)
+            else:
+                self._c.stoken = token
+
+    return FakeProvider
+
+
 class TestDownloadTreeResolvesDownloader:
     """download_tree 必须自己拿得到 Downloader，不能依赖别的函数先 import。"""
 
     def test_downloader_is_reachable_inside_download_tree(self):
+        """download_tree 必须真的能构造出 Downloader。
+
+        重构后 `download_tree` 只是薄转发，真正构造 Downloader 的地方搬到了
+        `app/download.py`。这条断言跟着搬——**检查的东西没变**：
+        「运行时能拿到 Downloader 这个符号，不是 NameError」。
+        原来的事故是函数内漏了 import，模块级也没有，只有真走到那条分支才炸。
+        """
         import inspect
 
-        from dlhelper import cli
+        from dlhelper.app import download as app_dl
 
-        source = inspect.getsource(cli.download_tree)
-        assert "Downloader(" in source, "download_tree 仍然要构造 Downloader"
-        assert "from .downloader import Downloader" in source, (
-            "download_tree 内部必须导入 Downloader，否则运行时 NameError"
+        source = inspect.getsource(app_dl.download_files)
+        assert "Downloader(" in source, "download_files 仍然要构造 Downloader"
+        assert "from ..downloader import Downloader" in source, (
+            "download_files 内部必须导入 Downloader，否则运行时 NameError"
         )
 
     def test_no_nameerror_during_tray_download(self, tmp_path, monkeypatch):
@@ -95,7 +151,12 @@ class TestDownloadTreeResolvesDownloader:
             def remove(self, *a):
                 return None
 
-        monkeypatch.setattr("dlhelper.client_factory.QuarkClient", FakeClient)
+        # 重构后走 Provider 端口：注入点在 app.download.make_provider
+        import dlhelper.app.download as app_dl
+
+        monkeypatch.setattr(
+            app_dl, "make_provider", lambda url, pwd="": _fake_provider_class(FakeClient)()
+        )
 
         import dlhelper.downloader as dl
 
@@ -269,7 +330,33 @@ class TestSessionTokenIsCarriedAcrossStages:
             def list_files(self):
                 return "TREE"
 
-        monkeypatch.setattr("dlhelper.client_factory.QuarkClient", FakeClient)
+        # 重构后 parse_share_only 走 Provider 端口
+        import dlhelper.app.parse as app_parse
+
+        class FakeProvider:
+            name = "fake"
+            share_key = "x"
+            session_token = "STOKEN-123"
+
+            def open(self) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+            def list_files(self):
+                return "TREE"
+
+            def get_direct_link(self, item):
+                return None
+
+            def download_headers(self, link):
+                return {}
+
+            def adopt_session(self, token):
+                pass
+
+        monkeypatch.setattr(app_parse, "make_provider", lambda url, pwd="": FakeProvider())
 
         assert cli.parse_share_only("x") == "TREE"
         assert cli.parse_share_only("x", return_session=True) == ("TREE", "STOKEN-123")
@@ -326,7 +413,11 @@ class TestSessionTokenIsCarriedAcrossStages:
             def remove(self, *a):
                 return None
 
-        monkeypatch.setattr("dlhelper.client_factory.QuarkClient", FakeClient)
+        import dlhelper.app.download as app_dl
+
+        monkeypatch.setattr(
+            app_dl, "make_provider", lambda url, pwd="": _fake_provider_class(FakeClient)()
+        )
 
         import dlhelper.downloader as dl
 

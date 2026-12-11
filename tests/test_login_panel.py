@@ -36,12 +36,33 @@ def app():
 
 @pytest.fixture()
 def no_env(monkeypatch):
-    """不碰真实用户环境变量：凭证模块读写的是 os.environ。"""
+    """不碰真实用户环境变量：凭证模块读写的是 os.environ。
+
+    注意（2026-12-11 修）：光 `delenv` 不够。有的用例（`test_values_reach_environment`）
+    在替身函数里**直接** `os.environ[...] = value`，绕过了 monkeypatch 的记账，
+    于是测试结束后这两个变量留在 pytest 进程里。单跑这个文件看不出来，
+    但全量跑时 `test_baidu.py` 的匿名 Cookie 用例会读到它，报
+    `assert 'THE_BDUSS' == ''`——症状出现在另一个文件，排查成本很高。
+
+    这里在 yield 之后无条件清掉，且用 monkeypatch 记录原值以便恢复。
+    """
     from dlhelper import credential_store as cs
 
+    # 记下原值（可能是真实登录态），结束后原样放回
+    saved = {
+        name: os.environ.get(name)
+        for name in (cs.BAIDU_BDUSS_ENV, cs.BAIDU_STOKEN_ENV)
+    }
     monkeypatch.delenv(cs.BAIDU_BDUSS_ENV, raising=False)
     monkeypatch.delenv(cs.BAIDU_STOKEN_ENV, raising=False)
-    return monkeypatch
+
+    yield monkeypatch
+
+    # 用例可能绕过 monkeypatch 直接写 os.environ，这里兜底清掉
+    for name in (cs.BAIDU_BDUSS_ENV, cs.BAIDU_STOKEN_ENV):
+        os.environ.pop(name, None)
+        if saved[name] is not None:
+            os.environ[name] = saved[name]
 
 
 def _panel(app, runner=None, tray=None):

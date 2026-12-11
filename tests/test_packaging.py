@@ -143,3 +143,193 @@ class TestWorkflowExitCode:
             "步骤内跑过的命令会把 $LASTEXITCODE 留给 PowerShell 当步骤退出码，"
             "即使检查全部通过也会被判失败（实测踩过两次）"
         )
+
+# ---------------------------------------------------------------------------
+# 产物内容断言（2026-12-11 新增）
+#
+# 背景（真实事故三）：dlhelper.spec 的 excludes 里写了 QtQuick/QtQml/QtPdf，
+# 但产物 _internal/PySide6 下这些 DLL 一个不少，还带着 99 个 .qm 翻译文件，
+# 合计 27.6MB 垃圾。根因是 excludes 只作用于 Python 模块导入，
+# 对 DLL 这类二进制依赖完全无效——必须走 _prune() 的关键字表。
+#
+# 这个洞能活到今天，唯一原因是没有任何 CI 步骤检查产物内容：
+# release.yml 只查了 icon.ico 存在和 --help 里有 Baidu。
+# 下面这些断言就是补这个洞，防止修完之后再漏回来。
+# ---------------------------------------------------------------------------
+
+# 这些 DLL 是 Qt 的 QML/Quick/PDF 运行时，本项目界面只用 QtWidgets
+# （theme.py / file_row.py），一个都不需要。
+FORBIDDEN_QT_DLLS = (
+    "qt6quick",
+    "qt6qml",
+    "qt6pdf",
+    "qt6virtualkeyboard",
+)
+
+
+def _internal_dirs() -> list[Path]:
+    """所有已构建的 _internal 目录；没构建过就返回空。"""
+    dist = repo_root() / "dist"
+    if not dist.is_dir():
+        return []
+    return sorted(p for p in dist.glob("*/_internal") if p.is_dir())
+
+
+class TestSpecPrunesQtBinaries:
+    """spec 必须真的能剔除 Qt 大件，而不是只在 excludes 里写一行骗自己。"""
+
+    def test_drop_keywords_cover_qt(self):
+        spec = (repo_root() / "dlhelper.spec").read_text(encoding="utf-8")
+        block = spec.split("_DROP_BINARY_KEYWORDS = (", 1)[1].split(")", 1)[0]
+        missing = [d for d in FORBIDDEN_QT_DLLS if d not in block.lower()]
+        assert not missing, (
+            f"_DROP_BINARY_KEYWORDS 没有覆盖 {missing}。"
+            "excludes 对 DLL 无效（实测 2026-12-11：写了 excludes，产物里 21.2MB 一个没少），"
+            "只有 _prune() 按文件名剔除才生效"
+        )
+
+    def test_excludes_alone_is_not_trusted(self):
+        """excludes 里保留这些名字没问题，但不能只靠它。
+
+        这条测试的意义是记录「为什么还要 _prune」：两者同时存在时，
+        断言 _prune 的关键字表在，防止有人看到 excludes 以为已经处理过、
+        把 _prune 里的关键字删掉。
+        """
+        spec = (repo_root() / "dlhelper.spec").read_text(encoding="utf-8")
+        assert "_DROP_BINARY_KEYWORDS" in spec
+        prune_calls = spec.count("_prune(a_")
+        assert prune_calls >= 2, (
+            f"_prune 只被调用了 {prune_calls} 次；两个入口（cli / tray）都要调用，"
+            "漏掉任何一个那个包就会带回 21.2MB 的 Qt 垃圾"
+        )
+
+
+class TestTranslationPruned:
+    """99 个 .qm 共 6.7MB，中文界面只需要 qtbase_zh_*。"""
+
+    def test_prune_keeps_only_chinese_translations(self):
+        spec = (repo_root() / "dlhelper.spec").read_text(encoding="utf-8")
+        assert "pyside6/translations/" in spec, (
+            "spec 没有处理 PySide6/translations，99 个语言文件会全部打进包（6.7MB）"
+        )
+        assert "qtbase_zh" in spec, (
+            "裁剪 translations 时必须保留 qtbase_zh_*，否则中文按钮/对话框变成英文"
+        )
+
+
+#: 2026-12-11 OCR 换栈后，这些必须**不在**产物里。
+#: 它们原来是 189MB 的体积大头，换栈后留着就是没真的换干净。
+FORBIDDEN_OCR_STACK = ("cv2", "onnxruntime", "rapidocr_onnxruntime", "numpy", "numpy.libs")
+
+
+class TestOcrStackReplaced:
+    """产物里不许残留旧的 OCR 栈。
+
+    背景：换栈时只改 `pyproject.toml` 是不够的——旧包还在 venv 里，
+    PyInstaller 照样收集。实测第一版产物仍是 182.9MB，numpy 26MB 还在。
+    必须真的 `uv pip uninstall`，并在 spec 的 excludes 里兜底。
+    """
+
+    def test_spec_excludes_old_ocr_stack(self):
+        spec = (repo_root() / "dlhelper.spec").read_text(encoding="utf-8")
+        block = spec.split("excludes = [", 1)[1].split("]", 1)[0]
+        missing = [m for m in FORBIDDEN_OCR_STACK if f'"{m}"' not in block]
+        assert not missing, (
+            f"spec 的 excludes 没排除 {missing}。"
+            "它们已不在运行时依赖里，但可能被 pytest 等 dev 依赖拉进来"
+        )
+
+    def test_built_output_has_no_old_stack(self):
+        dirs = _internal_dirs()
+        if not dirs:
+            import pytest
+
+            pytest.skip("dist/ 还没构建，跳过产物断言")
+
+        offenders: dict[str, list[str]] = {}
+        for internal in dirs:
+            found = [n for n in FORBIDDEN_OCR_STACK if (internal / n).exists()]
+            if found:
+                offenders[str(internal)] = found
+
+        assert not offenders, (
+            f"产物里仍有旧 OCR 栈：{offenders}。"
+            "说明依赖没真的卸载，或 spec 的 excludes 没生效。重新构建再验"
+        )
+
+    def test_built_output_has_new_stack(self):
+        dirs = _internal_dirs()
+        if not dirs:
+            import pytest
+
+            pytest.skip("dist/ 还没构建，跳过产物断言")
+
+        # 用入口名区分：CLI 版按设计裁掉 OCR（_CLI_DROP_KEYWORDS），
+        # doctor 报「OCR 缺失」是预期行为，不是 bug。
+        gui_dirs = [d for d in dirs if d.parent.name == "DownloadHelper"]
+        if not gui_dirs:
+            import pytest
+
+            pytest.skip("没有 GUI 版产物")
+
+        for internal in gui_dirs:
+            assert (internal / "zxingcpp").exists(), f"{internal} 缺 zxing-cpp"
+            assert (internal / "tesserocr").exists(), f"{internal} 缺 tesserocr"
+            tessdata = internal / "assets" / "tessdata"
+            assert tessdata.is_dir(), f"{internal} 缺 tessdata 语言包"
+            assert any(tessdata.glob("chi_sim.traineddata")), (
+                f"{internal}/assets/tessdata 缺 chi_sim，OCR 会报「找不到语言包」"
+            )
+
+
+class TestBuiltArtifactsAreClean:
+    """对已构建产物做内容断言。没构建就跳过（CI 在构建后跑）。"""
+
+    def test_no_forbidden_qt_dlls_in_built_output(self):
+        dirs = _internal_dirs()
+        if not dirs:
+            import pytest
+
+            pytest.skip("dist/ 还没构建，跳过产物断言")
+
+        offenders: dict[str, list[str]] = {}
+        for internal in dirs:
+            pyside = internal / "PySide6"
+            if not pyside.is_dir():
+                continue
+            found = [
+                p.name
+                for p in pyside.iterdir()
+                if p.is_file() and p.name.lower() in {
+                    f"{d}.dll" for d in FORBIDDEN_QT_DLLS
+                }
+            ]
+            if found:
+                offenders[str(internal)] = found
+
+        assert not offenders, (
+            f"产物里仍有被裁剪的 Qt DLL：{offenders}。"
+            "说明 spec 改了但没重新构建（dist/ 不会自动更新），"
+            "或者 _prune 的关键字没匹配上。重新跑 pyinstaller 再验"
+        )
+
+    def test_translations_are_trimmed(self):
+        dirs = _internal_dirs()
+        if not dirs:
+            import pytest
+
+            pytest.skip("dist/ 还没构建，跳过产物断言")
+
+        bloated: dict[str, int] = {}
+        for internal in dirs:
+            trans = internal / "PySide6" / "translations"
+            if not trans.is_dir():
+                continue
+            count = len(list(trans.glob("*.qm")))
+            if count > 5:
+                bloated[str(internal)] = count
+
+        assert not bloated, (
+            f"产物里 Qt 翻译文件没被裁剪：{bloated}（每个包 6.7MB）。"
+            "中文界面只需要 qtbase_zh_*"
+        )

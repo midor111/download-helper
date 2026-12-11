@@ -3,10 +3,15 @@
 背景（2026-12-10）：普通用户配 BDUSS/STOKEN 要自己开环境变量面板手敲一长串，
 门槛太高。login 命令收值、验证、写入，一步到位。
 
-两个真实踩过的坑（都已修）：
+三个真实踩过的坑：
 1. 验证时用 BaiduClient("1") 会先在 parse_share_link 里炸掉，
    因为构造器要求真实分享链接形态——必须给占位链接。
 2. 非交互环境（脚本/CI）下 input() 抛 EOFError，整个命令崩掉。
+3. **测试会污染真实系统**（2026-12-11 发现）：`cmd_login` 成功路径调用
+   `save_baidu_login()`，它用 `subprocess.run(["setx", ...])` 把值写进
+   **用户级持久环境变量**。跑一次测试，开发机的 `DLHELPER_BAIDU_BDUSS`
+   就永久变成 `fakebduss`，之后 `test_baidu` 的匿名 Cookie 用例会误判失败。
+   本文件用 autouse fixture 把「写系统」这件事彻底封死。
 """
 
 from __future__ import annotations
@@ -17,13 +22,62 @@ import tempfile
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("DLHELPER_HOME", tempfile.mkdtemp(prefix="dlhelper_test_"))
 
+from pathlib import Path  # noqa: E402
+
 import argparse  # noqa: E402
 
+import pytest  # noqa: E402
+
 from dlhelper import cli  # noqa: E402
+from dlhelper import credential_store  # noqa: E402
 
 
 def _args(bduss="", stoken=""):
     return argparse.Namespace(bduss=bduss, stoken=stoken)
+
+
+@pytest.fixture(autouse=True)
+def _never_touch_real_env(monkeypatch):
+    """拦死一切「写用户级环境变量」的路径。
+
+    真实事故（2026-12-11）：`test_no_eoferror_when_stdin_is_not_tty` 传了
+    `bduss="fakebduss"`，走完成功路径后调 `setx`，把开发机的
+    `DLHELPER_BAIDU_BDUSS` 永久改成 `fakebduss`。
+    表现是另一个文件（`test_baidu.py`）莫名失败，且清临时目录也修不好——
+    因为污染在**注册表里的用户环境变量**，不在任何测试可见的目录里。
+
+    这里同时拦两层：
+      1. `subprocess.run` —— 挡住 setx 真的执行
+      2. `credential_store` 的两个写函数 —— 挡住 os.environ 被改
+    """
+    written: list[tuple[str, str]] = []
+
+    def fake_run(args, *a, **k):
+        written.append(tuple(args))
+        class _R:
+            returncode = 0
+            stdout = b""
+            stderr = b""
+        return _R()
+
+    monkeypatch.setattr(credential_store.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        credential_store,
+        "save_baidu_login",
+        lambda bduss, stoken: (True, "已写入（测试替身，不落系统）"),
+    )
+    monkeypatch.setattr(
+        credential_store,
+        "clear_baidu_login",
+        lambda: (True, "已清除（测试替身，不落系统）"),
+    )
+    # 验证登录态需要联网，测试里一律当成功，避免用例依赖网络
+    monkeypatch.setattr(
+        credential_store,
+        "verify_baidu_login",
+        lambda bduss, stoken: (True, "登录态完整（测试替身）"),
+    )
+    yield written
 
 
 class TestLoginRejectsIncompleteInput:
@@ -82,3 +136,37 @@ class TestLoginDoesNotCrashInNonInteractive:
             cli.cmd_login(_args(bduss="fakebduss", stoken="fakestoken"))
         except EOFError:
             raise AssertionError("非交互环境下崩在 input() 上了")
+
+
+class TestLoginNeverWritesRealEnvironment:
+    """锁死「跑测试不能改开发机的持久环境变量」。
+
+    这条测试存在的唯一原因就是上面那次事故：测试跑完，
+    开发机注册表里的 `DLHELPER_BAIDU_BDUSS` 被改成了 `fakebduss`，
+    而症状出现在**另一个文件**里，排查了很久才定位到 `setx`。
+    """
+
+    def test_successful_login_does_not_call_setx(self, monkeypatch, _never_touch_real_env):
+        monkeypatch.setattr(cli.sys, "stdin", None)
+        cli.cmd_login(_args(bduss="realtest_bduss", stoken="realtest_stoken"))
+        setx_calls = [a for a in _never_touch_real_env if a and a[0] == "setx"]
+        assert not setx_calls, (
+            f"cmd_login 调用了 setx：{setx_calls}。"
+            "测试会永久改写开发机的用户环境变量，必须 mock 掉"
+        )
+
+    def test_importing_credential_store_has_no_side_effect(self):
+        """import 本身不能写任何东西（防止有人在模块级调 setx）。"""
+        src = (
+            (Path(__file__).resolve().parents[1] / "src/dlhelper/credential_store.py")
+            .read_text(encoding="utf-8")
+        )
+        for line in src.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                continue
+            if "subprocess.run" in stripped:
+                # 只允许出现在函数体内（缩进），不允许模块级
+                assert line.startswith((" ", "	")), (
+                    f"模块级出现了 subprocess.run：{stripped!r}"
+                )
