@@ -20,13 +20,19 @@ gui = [
 # 图片识别：二维码（zxing-cpp）+ 文字兜底（tesserocr）
 # 2026-12-11 从 rapidocr-onnxruntime 换过来：它拖着 cv2(86MB)+onnxruntime(44MB)+numpy(26MB)，
 # 而用户的实际输入是「一张只有二维码的截图」，OCR 只是兜底。
-# 详见 docs/decisions-packaging-refactor.md 的 F10。
+# 详见 docs/decisions-packaging.md 的 F10。
 ocr = [
     "zxing-cpp>=2.2",
     "tesserocr>=2.7",
     # 只用于 `doctor` 的自检：当场生成一张二维码再解它，
     # 证明「解码链路真的通了」而不只是「模块在」。纯 Python，几十 KB。
+    # 注意：`qrcode.make()` 存图需要 Pillow，所以下面要显式写 Pillow。
     "qrcode>=8.0",
+    # qr.py 与 ocr.py 都直接 `from PIL import Image`。
+    # 换栈前 Pillow 是 rapidocr 的传递依赖，换栈后没人再带它了——
+    # 本地能过是因为 venv 里残留着，CI 上干净环境直接 ModuleNotFoundError。
+    # 这是「本地绿、CI 红」的典型形态，必须显式声明。
+    "Pillow>=10.0",
 ]
 # 打包
 pack = [
@@ -38,6 +44,7 @@ all = [
     "zxing-cpp>=2.2",
     "tesserocr>=2.7",
     "qrcode>=8.0",
+    "Pillow>=10.0",
 ]
 
 [dependency-groups]
