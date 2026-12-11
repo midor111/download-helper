@@ -116,8 +116,8 @@ Rust 换来的是强类型边界，但那是**架构问题**，用 Protocol/分�
 
 | 包 | 体积 | 用途 |
 |---|---|---|
-| `DownloadHelper-0.5.0-win64.zip` | 154.1 MB | 托盘 + `--cli` |
-| `dl-helper-0.5.0-win64.zip` | 89.4 MB | 轻量命令行（命令行用户不必下 154 MB）|
+| `DownloadHelper-0.6.0-win64.zip` | 156.6 MB | 托盘 + `--cli` |
+| `dl-helper-0.6.0-win64.zip` | 91.9 MB | 轻量命令行（命令行用户不必下 156 MB）|
 
 理由（为什么保留）：`--cli` 方案在 F9 里被推翻过一次——`console=False`
 的 GUI 子系统进程，父进程根本不等待，输出与提示符错位。

@@ -4,6 +4,10 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+# --distpath / --workpath 换过目录名时产物同样不能入库
+# （实测 2026-12-11：用 dist_new 重建时这两条没匹配上，差点把 148MB 打进提交）
+build_*/
+dist_*/
 wheels/
 # PyInstaller 自动生成的 spec 是临时产物，但 dlhelper.spec 是手写配置，必须入库
 *.spec
