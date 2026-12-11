@@ -115,7 +115,58 @@ def _run_login() -> int:
         return 1
 
 
+def _run_cli(argv: list[str]) -> int:
+    """--cli：把参数交给命令行入口。
+
+    为什么合并成一个 exe（实测 2026-12-11，见 docs/decisions-packaging-refactor.md）：
+    托盘版和命令行版共用同一份源码，只是入口不同，分开打包等于把
+    Python 运行时 + Qt 重复带两份（269.6MB + 116.3MB）。
+
+    这个 exe 是 **console 子系统**（PE Subsystem=3），所以命令行输出
+    开箱即用：父进程（cmd/PowerShell）在启动时就把 stdout 接好了，
+    也会正常等待进程结束。不需要 AttachConsole，也不需要重定向检测
+    ——那条路实测走不通，详见 console_bridge 的模块说明。
+    """
+    from dlhelper.console_bridge import cli_log_path, cli_ready
+
+    cli_ready()
+
+    from dlhelper.cli import main as cli_main
+
+    try:
+        code = cli_main(argv)
+    finally:
+        log = cli_log_path()
+        if log:
+            print(f"\n[输出已保存到 {log}]")
+
+    return code
+
+
 def main() -> int:
+    # --cli 必须最先判断：它后面跟的是命令行子命令（ls / get / pick / doctor…），
+    # 不能被下面的 --doctor / --login 抢走。
+    # 组装根：注册内置网盘（见 dlhelper.cli._bootstrap 的说明）
+    from dlhelper.adapters.netdisk import register_builtin_providers
+    from dlhelper.ports.provider import set_bootstrap
+
+    set_bootstrap(register_builtin_providers)
+    register_builtin_providers()
+
+    argv = sys.argv[1:]
+    if argv and argv[0] == "--cli":
+        return _run_cli(argv[1:])
+
+    # 以下都是 GUI 路径：先把控制台藏掉再碰 Qt。
+    # 顺序不能反——实测反了会留下一个孤儿控制台窗口。
+    if argv:
+        # 带其它参数（--doctor / --login）也算命令行用法，保留控制台
+        pass
+    else:
+        from dlhelper.console_bridge import detach_console_for_gui
+
+        detach_console_for_gui()
+
     if "--doctor" in sys.argv:
         return _run_doctor()
     if "--login" in sys.argv:
@@ -183,6 +234,7 @@ def main() -> int:
                 app.set_status("就绪")
                 return
 
+            # 显式注入选文件实现，不再让 flow 反向 import cli
             from dlhelper.cli import _choose_files
 
             args = _TrayArgs(folder=app.folder or output_folder)

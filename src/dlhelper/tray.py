@@ -39,70 +39,9 @@ CLIPBOARD_INTERVAL_MS = 900
 DEDUPE_SECONDS = 30
 
 
-def _asset_dir() -> Path | None:
-    """定位图标资源目录。
-
-    打包后资源被解到 `sys._MEIPASS/assets`；源码运行时在仓库根 `assets/`。
-    """
-    candidates = []
-    meipass = getattr(sys, "_MEIPASS", "")
-    if meipass:
-        candidates.append(Path(meipass) / "assets")
-    here = Path(__file__).resolve()
-    candidates.append(here.parents[2] / "assets")   # src/dlhelper -> 仓库根
-    candidates.append(here.parent / "assets")
-    for path in candidates:
-        if path.is_dir():
-            return path
-    return None
-
-
-def app_icon() -> QIcon:
-    """应用图标：优先用 assets/icon.ico，缺失时退回代码绘制。
-
-    ico 内含 16~256 各档，Windows 会在托盘、任务栏、Alt-Tab 里
-    自动挑合适的那一档，不用自己缩放。
-    """
-    base = _asset_dir()
-    if base is not None:
-        for name in ("icon.ico", "icon_256.png", "icon.png"):
-            candidate = base / name
-            if candidate.is_file():
-                icon = QIcon(str(candidate))
-                if not icon.isNull():
-                    return icon
-    return make_icon()
-
-
-def make_icon(color: str = "#2d7ff9", size: int = 64) -> QIcon:
-    """兜底图标：资源缺失时用代码画一个，避免托盘出现空白。"""
-    pixmap = QPixmap(size, size)
-    pixmap.fill(Qt.GlobalColor.transparent)
-
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setBrush(QColor(color))
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.drawRoundedRect(2, 2, size - 4, size - 4, 14, 14)
-
-    # 向下箭头
-    painter.setBrush(QColor("white"))
-    cx = size / 2
-    painter.drawRect(int(cx - 4), 14, 8, int(size * 0.34))
-    triangle = [
-        (cx - 13, size * 0.46),
-        (cx + 13, size * 0.46),
-        (cx, size * 0.66),
-    ]
-    from PySide6.QtCore import QPointF
-    from PySide6.QtGui import QPolygonF
-
-    painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in triangle]))
-
-    # 底部横线（托盘/下载托盘）
-    painter.drawRect(14, int(size * 0.72), int(size - 28), 6)
-    painter.end()
-    return QIcon(pixmap)
+# 图标逻辑已搬到 app_icon.py（打破 main_window ↔ tray 的循环依赖）。
+# 这里保留转发，旧调用点 \`from .tray import app_icon\` 继续可用。
+from .app_icon import _asset_dir, app_icon, make_icon  # noqa: F401,E402
 
 
 class DropTrayIcon(QSystemTrayIcon):

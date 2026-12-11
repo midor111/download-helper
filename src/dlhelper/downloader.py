@@ -26,7 +26,7 @@ from .ghd import (
     GhostDownloader,
 )
 from .models import RemoteFile
-from .quark import QuarkClient
+from .ports.provider import Provider
 
 
 @dataclass(slots=True)
@@ -126,7 +126,7 @@ class Downloader:
 
     def __init__(
         self,
-        client: QuarkClient,
+        client: "Provider",
         *,
         ghd: GhostDownloader | None = None,
         folder: str | Path | None = None,

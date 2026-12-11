@@ -1,22 +1,28 @@
-"""按分享链接选解析器（夸克 / 百度）。
+"""兼容垫片：按链接选解析器。
 
-单独成一个模块，避免 cli 与 flow 互相依赖：
-两者都要 make_client，放在任一方的模块级都会形成循环导入。
+真实的路由逻辑已搬到 `adapters/netdisk/registry.py`（注册表 + 正则认领）。
+这里保留 `make_client` 是为了不打断现有调用方，行为与以前一致。
 
-QuarkClient 在这里模块级导入（quark 不反向依赖本模块，不会成环），
-这样测试可以 monkeypatch "dlhelper.client_factory.QuarkClient"。
+新代码请用：
+
+    from dlhelper.adapters.netdisk import register_builtin_providers
+    from dlhelper.ports.provider import registry
+
+    register_builtin_providers()
+    provider = registry.create(url, password)
+
+注意：返回值仍是原来的 `QuarkClient` / `BaiduClient`（不是 Provider），
+因为现有调用方用的是它们的完整接口（`list_files` / `direct_link` / `stoken`）。
 """
 
 from __future__ import annotations
-
-from .quark import QuarkClient
 
 
 def make_client(share, password: str = "", **kwargs: object):
     """按链接选解析器：百度走原生协议，其余仍走夸克。
 
-    百度不强制登录：客户端会先取一份匿名 Cookie，短时间连续请求
-    若被限流成加密串，会自动间隔重试。BDUSS 只是可选增强。
+    行为与重构前完全一致（含 monkeypatch 兼容性：
+    `dlhelper.client_factory.QuarkClient` 仍可被替换）。
     """
     from .extract import netdisk_of
 
@@ -24,7 +30,10 @@ def make_client(share, password: str = "", **kwargs: object):
     if netdisk_of(share) == "baidu":
         from .baidu import BaiduClient
 
-        # 显式 password 优先，其次才是 ShareRef 自带的提取码
         return BaiduClient(share, password or "", **kwargs)  # type: ignore[arg-type]
 
     return QuarkClient(target, password or getattr(share, "password", ""))
+
+
+# 模块级导入保持原样：测试会 monkeypatch 这个名字
+from .quark import QuarkClient  # noqa: E402

@@ -304,6 +304,9 @@ def cmd_tray(args: argparse.Namespace) -> int:
             _handle_share_interactive(
                 ref,
                 args,
+                # 显式注入选文件实现：flow 不再反向 import cli（那是循环依赖）。
+                # 这里用 cli 自己的 _choose_files，因为它还负责「没装 PySide6 就降级终端」。
+                choose=lambda tree, folder: _choose_files(tree, folder, args),
                 on_folder_chosen=app.sync_folder,
                 # after() 是托盘已有的「转到主线程」通道，别新造一个
                 on_status=lambda text: app.after(lambda: app.set_status(text)),
@@ -331,7 +334,11 @@ def cmd_tray(args: argparse.Namespace) -> int:
         if result.ok:
             for ref in result.items:
                 print(f"[剪贴板] {ref}")
-                _handle_share_interactive(ref, args)
+                _handle_share_interactive(
+                    ref,
+                    args,
+                    choose=lambda tree, folder: _choose_files(tree, folder, args),
+                )
             return 0
         print(f"[剪贴板] 无可用链接：{result.reason}")
         return 1
@@ -417,7 +424,22 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _bootstrap() -> None:
+    """组装根：把内置网盘注册进端口注册表。
+
+    这一步刻意放在入口，不放 `app` 层——`app` import `adapters` 是反向依赖，
+    分层守卫测试会拦。`ports` 只提供一个钩子，具体注册谁由这里决定。
+    """
+    from .adapters.netdisk import register_builtin_providers
+    from .ports.provider import set_bootstrap
+
+    set_bootstrap(register_builtin_providers)
+    register_builtin_providers()
+
+
 def main(argv: list[str] | None = None) -> int:
+    _bootstrap()
+
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]

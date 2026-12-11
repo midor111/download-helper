@@ -1,17 +1,34 @@
-"""解析 → 下载 的流程编排。
+"""流程编排（兼容垫片 + 已解环版本）。
 
-从 cli.py 拆出来，保持单文件在 20KB 以内（项目约定）。
-这里放的是「一次分享怎么走完」的逻辑，与命令行参数解析无关，
-托盘与 CLI 两个入口共用。
+**本次重构的核心改动在这里。**
+
+原来的 `_handle_share_interactive` 里有一句：
+
+    from .cli import _choose_files     # 编排层 → 入口层，反向依赖
+
+后果：
+  - `flow` 和 `cli` 互相纠缠（`cli` 也 import `flow`），改任一边都要读两个文件
+  - `flow` 无法脱离命令行单独测试
+  - 想给托盘换个勾选界面，必须改 `cli.py`
+
+现在改成**回调注入**：`flow` 不再知道「谁来选文件」，
+只接收一个 `choose` 函数。谁调用谁提供——
+命令行提供 `cli._choose_files`，托盘提供自己的，测试提供假的。
+
+这样 `flow` 只依赖 `core` / `app`，不再依赖任何入口层。
 """
 
 from __future__ import annotations
 
 import sys
+from typing import Callable
 
-from .client_factory import make_client
-from .errors import QuarkError
-from .models import human_size
+from .core.errors import QuarkError
+from .core.models import FileTree, RemoteFile, human_size
+
+#: 选文件回调：给定文件树和默认目录，返回 (选中文件, 输出目录)。
+#: 返回 `(None, folder)` 表示用户取消。
+ChooseFiles = Callable[[FileTree, str], "tuple[list[RemoteFile] | None, str]"]
 
 
 def parse_share_only(share, password="", *, return_session: bool = False):
@@ -19,31 +36,28 @@ def parse_share_only(share, password="", *, return_session: bool = False):
 
     刻意不碰任何 Qt 对象。
 
-    return_session=True 时额外返回这次解析用的 stoken。
-    原因（实测 41020）：夸克的 fid_token 与 stoken 是同一次会话绑定的，
+    `return_session=True` 时额外返回这次解析用的 stoken。
+    原因（实测 41020）：夸克的 `fid_token` 与 `stoken` 是同一次会话绑定的，
     拿一个 client 解析、再用另一个 client 取直链，download 接口会回
     「转存文件token校验异常」。托盘是分两个阶段开 client 的，
     所以必须把 stoken 一起带到下载阶段。
     """
-    with make_client(share, password) as client:
-        tree = client.list_files()
-        return (tree, client.stoken) if return_session else tree
+    from .app.parse import parse_share
+
+    return parse_share(share, password, return_session=return_session)
 
 
 def download_tree(tree, share, password, files, folder, args, *, stoken=""):
     """把选中的文件推送到下载器并等待结果。纯网络与子进程，可在后台线程调用。
 
-    stoken 传解析阶段那次的会话令牌：fid_token 与它绑定，
+    `stoken` 传解析阶段那次的会话令牌：`fid_token` 与它绑定，
     换成新会话会得到 41020（转存文件token校验异常）。
     """
-    # 导入必须在这个函数里做：cli 的其余入口各自在函数内 import，
-    # 模块级没有 Downloader，这里漏一次就是运行时 NameError
-    # （实测表现为「任务 1 秒内失败，但界面还显示后台有任务在执行」）。
-    from .downloader import Downloader
+    from .app.download import download_files
 
-    events = []
+    events: list[str] = []
 
-    def on_event(event, job):
+    def on_event(event: str, job) -> None:
         icon = {
             "submitted": "→", "done": "✓", "failed": "✗",
             "skipped": "=", "retry": "↻", "stale": "!",
@@ -59,30 +73,25 @@ def download_tree(tree, share, password, files, folder, args, *, stoken=""):
         events.append(line)
         print(f"  {line}")
 
-    with make_client(share, password) as client:
-        if stoken:
-            client.adopt_session(stoken)
-        downloader = Downloader(
-            client,
-            folder=folder or None,
-            ledger_path=args.ledger,
-            max_retries=args.retries,
-            poll_interval=args.interval,
-            wait_forever=not getattr(args, "no_wait", False),
-            on_event=on_event,
-        )
-        downloader.run(files)
-        summary = downloader.summary()
-
-    return {"summary": summary, "events": events}
+    result = download_files(
+        tree, share, password, files, folder, args, stoken=stoken, on_event=on_event
+    )
+    result["events"] = events
+    return result
 
 
-def _handle_share_interactive(ref, args, *, on_folder_chosen=None, on_status=None):
-    """命令行路径：解析 → 勾选 → 下载，全程主线程同步。
+def _handle_share_interactive(
+    ref,
+    args,
+    *,
+    choose: ChooseFiles | None = None,
+    on_folder_chosen=None,
+    on_status=None,
+):
+    """命令行/托盘通用流程：解析 → 选文件 → 下载。
 
-    注意：此函数会创建 Qt 对话框，**只能在主线程调用**。
-    托盘场景请改用 parse_share_only + download_tree 分两步，
-    由调用方保证「勾选在主线程、下载在后台」。
+    `choose` 是**注入**进来的选文件函数，不再从 `cli` 里 import。
+    不传时退回默认实现（会创建 Qt 对话框，**只能在主线程调用**）。
 
     on_status：托盘用。打包成无控制台 exe 后 print 没人看得见，
     界面上只能靠这个回调知道真实进展。**失败必须报出去**，
@@ -121,11 +130,14 @@ def _handle_share_interactive(ref, args, *, on_folder_chosen=None, on_status=Non
     # 不能写成「正在下载」，否则就是撒谎。
     status(f"已解析 {summary_text}　·　等待勾选")
 
-    # 函数内导入：_choose_files 会构造 Qt 对话框，只在真正需要选文件时才加载；
-    # 而且它住在 cli.py，模块级导入会形成 cli ↔ flow 的循环。
-    from .cli import _choose_files
+    if choose is None:
+        # 延迟导入默认实现：它会构造 Qt 控件，只在真正需要选文件时才加载
+        from .ui.choose import choose_files_default
 
-    files, folder = _choose_files(tree, args.folder or ghd_download_folder(), args)
+        choose = choose_files_default
+
+    default_folder = args.folder or ghd_download_folder()
+    files, folder = choose(tree, default_folder)
     if files is None:
         print("已取消")
         status(f"已取消　·　已解析 {summary_text}")
@@ -168,8 +180,6 @@ def _failure_hint(result: dict) -> str:
     实测最有价值的是百度大文件的报错——它明确说了「未签发直链」，
     直接展示比笼统的「下载失败」有用得多。
     """
-    from .ghd import GhdError
-
     for line in result.get("events") or []:
         text = str(line)
         if "✗" in text or "失败" in text:

@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from .theme import build_stylesheet, get_palette
-from .tray import app_icon
+from .app_icon import app_icon
 
 
 class MainWindow(QWidget):
