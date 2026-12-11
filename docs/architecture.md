@@ -1,7 +1,42 @@
 # 架构
 
 > 接口行为的实测依据见 `docs/decisions-quark.md` 与 `docs/decisions-baidu.md`（F 编号）。
+> 打包与重构决策见 `docs/decisions-packaging-refactor.md`。
 > 本文只讲结构：谁负责什么、为什么这么切。
+
+## 分层（2026-12-11 重构）
+
+按 Ports & Adapters 分成六层，依赖方向单向向内：
+
+```
+core ← ports ← app ← adapters / ui / cli / infra
+```
+
+| 层 | 目录 | 职责 | 允许依赖 |
+|---|---|---|---|
+| core | `core/` | 纯数据与异常（`RemoteFile` / `QuarkError`）| **无** |
+| ports | `ports/` | 协议定义（`Provider` / `DownloaderPort`）| core |
+| app | `app/` | 用例编排（`parse_share` / `download_files`）| core, ports |
+| adapters | `adapters/netdisk/` | 端口实现（夸克 / 百度）| core, ports |
+| ui | `ui/` | Qt 控件 | core, ports, infra |
+| cli | `cli.py` | 命令行入口 | 全部 |
+
+**规则由 `tests/test_layering.py` 强制**（AST 解析所有相对 import），
+不是写在文档里靠自觉。任何「内层 import 外层」都会让测试失败。
+
+### 加一个新网盘
+
+1. 在 `adapters/netdisk/` 写一个 `ProviderFactory`（含 `url_pattern` / `suitable` / `create`）
+2. 在 `registry.py` 里 `registry.register(...)` 一行
+
+**不需要改编排层、不需要改 `cli`、不需要改 `downloader`。**
+这是参考 yt-dlp 的 `InfoExtractor` + `_VALID_URL` 范式。
+
+### 兼容垫片
+
+`models.py` / `errors.py` / `client_factory.py` / `flow.py` 现在是转发层，
+真实逻辑在分层目录里。保留是为了不让 170 处旧 import 一次性全改——
+重构要能分步验证。**新代码请直接 import 分层路径，不要往垫片里加逻辑。**
 
 ## 核心结论：不需要账号、不需要会员、不需要转存
 

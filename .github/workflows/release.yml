@@ -113,11 +113,38 @@ jobs:
             Write-Output "::error::可能 dlhelper.extract 没打包，百度链接被当成夸克处理"
             exit 1
           }
+          # ---- 产物不许残留旧 OCR 栈（2026-12-11 换栈） ----
+          # 事故：只改 pyproject.toml 不够，旧包还在 venv 里，PyInstaller 照样收集。
+          # 实测第一版产物仍是 182.9MB，numpy 26MB 还在。
+          $trayInternal = "dist/DownloadHelper/_internal"
+          foreach ($old in @("cv2", "onnxruntime", "rapidocr_onnxruntime", "numpy", "numpy.libs")) {
+            if (Test-Path (Join-Path $trayInternal $old)) {
+              Write-Output "::error::产物里仍有旧 OCR 栈 $old，说明依赖没真的卸载"
+              exit 1
+            }
+          }
+
+          # 新栈必须在，且语言包不能缺（缺了 OCR 报「找不到 tessdata」）
+          foreach ($need in @("zxingcpp", "tesserocr", "assets/tessdata/chi_sim.traineddata")) {
+            if (-not (Test-Path (Join-Path $trayInternal $need))) {
+              Write-Output "::error::产物缺少 $need"
+              exit 1
+            }
+          }
+
+          # doctor 必须真的解出一张码（不只是模块在）
+          $doctor = (& $tray --cli doctor 2>&1) -join "`n"
+          Write-Output $doctor
+          if ($doctor -notmatch '实测解出') {
+            Write-Output "::error::doctor 的二维码自检没有真的解码"
+            exit 1
+          }
+
           # 必须显式 exit 0：上面 `& $cli ls ...` 是故意失败的调用（为了拿 mis_105），
           # 它的退出码留在 $LASTEXITCODE=1，会变成整个步骤的退出码。
           # 实测：notice 明明打印了「校验通过」，步骤仍报 exit code 1。
           # 同一个坑本文件「单元测试」步骤已经踩过一次，这里不要再踩。
-          Write-Output "::notice::产物校验通过（含百度支持）"
+          Write-Output "::notice::产物校验通过（含百度支持 + 新 OCR 栈）"
           exit 0
 
       - name: 压缩发布包

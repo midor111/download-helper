@@ -114,11 +114,14 @@ uv pip install pyside6-essentials
 > 注意要装 `pyside6-essentials` 而不是 `pyside6`。
 > 完整包会带上 webengine（125 MB），本项目完全用不到，实测还容易卡在下载。
 
-图片识别需要 OCR（可选）：
+图片识别需要二维码 + OCR 依赖（可选）：
 
 ```powershell
-uv pip install rapidocr-onnxruntime
+uv pip install zxing-cpp tesserocr
 ```
+
+> 二维码用 `zxing-cpp`（1.2 MB），文字兜底用 `tesserocr`（tesseract 5.x 静态链接，自带 DLL）。
+> 中文语言包在 `assets/tessdata/`，随仓库提供，不需要另外装。
 
 ## 使用
 
@@ -263,8 +266,8 @@ src/dlhelper/
   ghd.py             Ghost Downloader 适配（含配置读取）
   downloader.py      调度：账本去重、轮询、失败重推
   extract.py         从文本/图片提取链接与提取码
-  qr.py              二维码解码（先于 OCR）
-  ocr.py             RapidOCR 封装
+  qr.py              二维码解码（zxing-cpp，先于 OCR）
+  ocr.py             Tesseract 封装（文字兜底，找提取码）
   picker.py          图形勾选窗口
   cli_picker.py      终端勾选
   tray.py            托盘与剪贴板监听

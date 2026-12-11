@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.5.0
+
+**包体砍掉 43%，架构重写成分层，图片识别换成二维码优先。**
+托盘包 269.6 → **154.1 MB**，命令行包 116.3 → **89.4 MB**。
+
+### 变更（用户能感知的）
+
+- **体积大幅下降**：OCR 栈从 `rapidocr + cv2 + onnxruntime`（189 MB）
+  换成 `zxing-cpp + tesserocr`（13 MB）。二维码解码还快了 3~4 倍，
+  缩小到 180×162 的截图仍能解。
+- **只剩一个 exe**：`dl-helper.exe` 并入 `DownloadHelper.exe`，
+  命令行走 `DownloadHelper.exe --cli <子命令>`。发布矩阵从两个 zip 变一个。
+- **启动更快**：不再加载 onnxruntime（原来 import 要 960ms）。
+
+### 修复
+
+- **打包产物里 27.6 MB 的垃圾**：spec 的 `excludes` 对 DLL 完全无效，
+  `QtQuick/QtQml/QtPdf` 一个没少，还带着 99 个 .qm 翻译文件。
+  改用 `_prune()` 的关键字表剔除，两个入口都生效。
+- **`--cli` 输出与提示符错位**：`console=False` 打包时 Windows 不等待
+  GUI 子系统进程，提示符先返回、输出后到。改成 `console=True`，
+  托盘模式启动时 `ShowWindow(SW_HIDE)` + `FreeConsole()` 脱离。
+- **测试会污染开发机**：`test_login.py` 走成功路径时真的执行了
+  `setx DLHELPER_BAIDU_BDUSS fakebduss`，把百度登录态永久改掉。
+  现在用 autouse fixture 拦死，并加了 `tests/conftest.py` 全局隔离。
+
+### 重构（内部）
+
+- 按 Ports & Adapters 分层：`core ← ports ← app ← adapters / ui / cli`。
+  消除 4 处真实反向依赖（`flow → cli`、`main_window ↔ tray` 环、
+  `downloader → QuarkClient`、`app → adapters`），由 `tests/test_layering.py`
+  用 AST 解析强制，规则不再只写在文档里。
+- 加网盘从「改 `client_factory` 的 if/else」变成
+  「写一个 `ProviderFactory` + 注册一行」。
+- 旧模块路径（`models` / `errors` / `client_factory` / `flow`）保留为转发垫片。
+
+### 自检
+
+- `doctor` 的二维码项改成**当场生成一张码再解它**，不再是「模块在就算 OK」。
+  （原来查 `tests/assets/qr_quark.png`，打包后那个路径不存在，
+  永远报「无夹具」，等于没验证。）
+- release.yml 增加产物断言：不许残留 cv2/onnxruntime/numpy，
+  必须有 zxing-cpp/tesserocr/tessdata，且 doctor 必须真的解出码。
+
+### 文档
+
+- `docs/decisions-packaging.md` / `docs/decisions-architecture.md`：
+  拆分并记录本轮全部实测事实（F1~F14）与决策（D1~D11）。
+- AGENTS.md 从 161 行压到 115 行，长段细节挪进 `docs/`。
+
 ## 0.3.6
 
 **配置百度登录态现在只要一条命令。** 同时修正 README 里一堆百度支持之前的旧信息。
