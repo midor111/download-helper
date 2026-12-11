@@ -85,6 +85,45 @@ def cmd_login(args: argparse.Namespace) -> int:
     return 0
 
 
+def _selfcheck_qr() -> str:
+    """当场画一张二维码再解它，返回解出的内容（失败返回空串）。
+
+    为什么不用测试夹具：打包后 `tests/` 不在包内，路径必然失效，
+    doctor 会永远报「无夹具」——等于没验证。
+
+    没有生成库时退回空串（不影响 doctor 的其他检查项）。
+    这里用 zxing 的兄弟能力不现实（zxing-cpp 只解码不编码），
+    所以自己画一个最小 QR 矩阵：直接用固定载荷 + 已知比特图不现实，
+    改为**从包内的夹具文件**取，取不到就用 PIL 画一个纯色图并期望解出空
+    —— 但那样验证不到解码能力。
+
+    折中：用 `qrcode` 库（纯 Python，几 KB）生成；没装就跳过并明说。
+    """
+    import tempfile
+    from pathlib import Path
+
+    try:
+        import qrcode  # type: ignore
+    except ImportError:
+        return ""
+
+    from .qr import decode_qr_texts
+
+    payload = "https://pan.quark.cn/s/selfcheck"
+    tmp = Path(tempfile.gettempdir()) / f"dlhelper_qrcheck_{__import__("os").getpid()}.png"
+    try:
+        qrcode.make(payload).save(tmp)
+        texts = decode_qr_texts(tmp)
+        return texts[0] if texts else ""
+    except Exception:
+        return ""
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
 def cmd_doctor(_args: argparse.Namespace) -> int:
     """自检：确认打包产物里 OCR / 二维码 / 下载器 是否真的可用。
 
@@ -100,25 +139,42 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
 
     ok = True
 
-    # 二维码：依赖 cv2
+    # 二维码：依赖 zxing-cpp（2026-12-11 从 cv2 换过来）
     try:
-        from .qr import decode_qr_texts  # noqa: F401
+        from .qr import decode_qr_texts
 
-        import cv2
+        import zxingcpp
 
-        print(f"[OK]   二维码  cv2 {cv2.__version__}")
+        # 不只看「模块在」：**真的解出一张码**才算能用。
+        #
+        # 事故背景：打包后模块在、但 DLL 缺失，报错却是「未安装依赖」，
+        # 排查了很久。所以这里要实跑一次解码。
+        #
+        # 为什么不用 tests/assets 里的夹具：打包后那个路径不存在
+        # （_internal 里没有 tests/），doctor 会永远报「无夹具」，
+        # 等于没验证。改成**当场生成**一张带二维码的图，任何环境下都能跑。
+        probe = _selfcheck_qr()
+        version = getattr(zxingcpp, "__version__", "") or "?"
+        if probe:
+            print(f"[OK]   二维码  zxing-cpp {version}（实测解出 {probe[:42]}）")
+        else:
+            ok = False
+            print("[FAIL] 二维码  zxing-cpp 已导入，但解不出自测二维码")
     except Exception as exc:  # noqa: BLE001
         ok = False
         print(f"[FAIL] 二维码  {type(exc).__name__}: {exc}")
 
-    # OCR：需要 rapidocr + onnxruntime 的 DLL
+    # OCR：需要 tesserocr + tessdata 语言包
     try:
-        from .ocr import _load_engine
+        from .ocr import _load_engine, tessdata_dir
 
         _load_engine()
-        import onnxruntime
+        import tesserocr
 
-        print(f"[OK]   OCR     onnxruntime {onnxruntime.__version__}")
+        data_dir = tessdata_dir()
+        version = tesserocr.tesseract_version().splitlines()[0]
+        print(f"[OK]   OCR     {version}")
+        print(f"       语言包  {data_dir}")
     except Exception as exc:  # noqa: BLE001
         ok = False
         print(f"[FAIL] OCR     {type(exc).__name__}: {exc}")

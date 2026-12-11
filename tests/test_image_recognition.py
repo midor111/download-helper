@@ -40,11 +40,15 @@ QR_KEY = "abc12345"
 
 
 def _png(path: Path, color: int = 255) -> str:
-    """生成一张纯色 png（不依赖 PIL）。"""
-    import cv2
-    import numpy as np
+    """生成一张纯色 png。
 
-    cv2.imwrite(str(path), np.full((80, 80, 3), color, dtype=np.uint8))
+    2026-12-11 从 cv2 换成 PIL：OCR 栈换成 zxing-cpp + tesserocr 后，
+    cv2 已经不在依赖树里了（它原来是 86MB 的体积大头，只为一件事服务）。
+    PIL 本来就是 tesserocr 的依赖，用它更自然。
+    """
+    from PIL import Image
+
+    Image.new("RGB", (80, 80), (color, color, color)).save(path)
     return str(path)
 
 

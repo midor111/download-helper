@@ -1,6 +1,6 @@
 [project]
 name = "download-helper"
-version = "0.4.0"
+version = "0.5.0"
 description = "把夸克 / 百度网盘分享链接变成 Ghost Downloader 下载任务"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -17,9 +17,16 @@ dl-helper = "dlhelper.cli:main"
 gui = [
     "pyside6-essentials>=6.6",
 ]
-# 图片文字识别
+# 图片识别：二维码（zxing-cpp）+ 文字兜底（tesserocr）
+# 2026-12-11 从 rapidocr-onnxruntime 换过来：它拖着 cv2(86MB)+onnxruntime(44MB)+numpy(26MB)，
+# 而用户的实际输入是「一张只有二维码的截图」，OCR 只是兜底。
+# 详见 docs/decisions-packaging-refactor.md 的 F10。
 ocr = [
-    "rapidocr-onnxruntime>=1.3",
+    "zxing-cpp>=2.2",
+    "tesserocr>=2.7",
+    # 只用于 `doctor` 的自检：当场生成一张二维码再解它，
+    # 证明「解码链路真的通了」而不只是「模块在」。纯 Python，几十 KB。
+    "qrcode>=8.0",
 ]
 # 打包
 pack = [
@@ -28,7 +35,9 @@ pack = [
 # 全部
 all = [
     "pyside6-essentials>=6.6",
-    "rapidocr-onnxruntime>=1.3",
+    "zxing-cpp>=2.2",
+    "tesserocr>=2.7",
+    "qrcode>=8.0",
 ]
 
 [dependency-groups]

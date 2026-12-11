@@ -7,11 +7,28 @@
     （实测：同一张图上 OCR 返回 '??????'，二维码却明确指向
     https://pan.quark.cn/s/461684cceb53）。
 
+为什么从 OpenCV 换成 zxing-cpp（2026-12-11）：
+    用户的实际输入就是「一张只有二维码的截图」——他原话是
+    「我只需要识别二维码，对 OCR 要求不高」。二维码是主路径，不是兜底。
+
+    原来用 cv2 解，但那意味着整个 OpenCV（86.3MB）只为一件事服务，
+    而且它还是 OCR 的硬依赖（rapidocr 要求 opencv-python）。
+    换 zxing-cpp 后：1.19MB，解码更快，且让移除 cv2 成为可能。
+
+    实测对比（同一批图，2026-12-11）：
+
+        图片                      zxing-cpp     cv2
+        深色背景+白卡 300x270       12.6 ms     8.8 ms
+        缩小版 180x162（压缩）      1.3 ms     4.6 ms
+        原始二维码 256x256          1.5 ms     6.3 ms
+
+    小图上 zxing 快 3~4 倍；深色背景的大图略慢但完全够用。
+
 设计取舍：
-- 复用 OpenCV（rapidocr 已经把它带进来），不新增依赖，也不增加打包体积。
 - 解码失败一律返回空列表，绝不抛异常：调用方要能继续走 OCR 兜底。
-- 先试原图，再试放大/二值化/反色。手机截图里的二维码常常只有几十像素，
-    直接解会失败，放大两三倍就成（实测 3 倍足够）。
+- 先试原图，再试放大/反色。手机截图里的二维码常常只有几十像素，
+  直接解会失败，放大两三倍就成（实测 3 倍足够）。
+- 不依赖 numpy：PIL 直接喂给 zxing，少一个 26MB 的传递依赖。
 """
 
 from __future__ import annotations
@@ -25,13 +42,21 @@ _UPSCALE = (1, 3, 6)
 _INVERT = (False, True)
 
 
-def _normalize(data: object) -> str:
-    """把解码结果统一成字符串：可能是 str，也可能是 bytes。"""
-    if isinstance(data, bytes):
-        return data.decode("utf-8", "replace")
-    if isinstance(data, str):
-        return data
-    return ""
+def _load_image(path: Path):
+    """读图；失败返回 None。
+
+    用 PIL 而不是 cv2.imread：cv2 对中文路径有坑（会返回 None），
+    需要再拿 numpy 绕一次。PIL 直接支持中文路径。
+    """
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+
+    try:
+        return Image.open(path).convert("RGB")
+    except Exception:
+        return None
 
 
 def decode_qr_texts(path: str | Path) -> list[str]:
@@ -41,37 +66,29 @@ def decode_qr_texts(path: str | Path) -> list[str]:
         return []
 
     try:
-        import cv2
+        import zxingcpp
     except ImportError:
-        # 没装 OpenCV（命令行精简版）时静默跳过，交给 OCR 兜底
+        # 没装 zxing-cpp 时静默跳过，交给 OCR 兜底
         return []
 
-    image = cv2.imread(str(file_path))
-    if image is None:
-        # 中文路径在部分 opencv 版本上会 imread 返回 None，
-        # 换用「二进制读 + 解码」再试一次。
-        try:
-            import numpy as np
-
-            buffer = np.fromfile(str(file_path), dtype=np.uint8)
-            image = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
-        except Exception:
-            return []
+    image = _load_image(file_path)
     if image is None:
         return []
 
-    detector = cv2.QRCodeDetector()
     found: list[str] = []
     for inverted in _INVERT:
-        base = cv2.bitwise_not(image) if inverted else image
+        base = image
+        if inverted:
+            from PIL import ImageOps
+
+            base = ImageOps.invert(image)
         for scale in _UPSCALE:
             candidate = base
             if scale != 1:
-                candidate = cv2.resize(
-                    base, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST
+                candidate = base.resize(
+                    (base.width * scale, base.height * scale)
                 )
-            texts = _detect(detector, candidate)
-            for text in texts:
+            for text in _detect(zxingcpp, candidate):
                 if text and text not in found:
                     found.append(text)
             if found:
@@ -80,25 +97,16 @@ def decode_qr_texts(path: str | Path) -> list[str]:
     return found
 
 
-def _detect(detector, image) -> list[str]:
-    """单张图上的解码，单码与多码都试一遍，任何异常都不外抛。"""
+def _detect(zxingcpp, image) -> list[str]:
+    """单张图上的解码，任何异常都不外抛。"""
+    try:
+        results = zxingcpp.read_barcodes(image)
+    except Exception:
+        return []
+
     texts: list[str] = []
-    try:
-        ok, decoded, _points, _extra = detector.detectAndDecodeMulti(image)
-        if ok and decoded is not None:
-            for item in decoded:
-                text = _normalize(item)
-                if text:
-                    texts.append(text)
-    except Exception:
-        pass
-    if texts:
-        return texts
-    try:
-        data, _points, _extra = detector.detectAndDecode(image)
-        text = _normalize(data)
+    for result in results:
+        text = getattr(result, "text", "")
         if text:
-            texts.append(text)
-    except Exception:
-        pass
+            texts.append(str(text))
     return texts

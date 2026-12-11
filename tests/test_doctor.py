@@ -1,11 +1,14 @@
 """回归：doctor 自检必须能分辨「哪个组件坏了」。
 
-真实事故（2026-12-10）：打包后的托盘报
-「图片识别失败：OCR 识别失败：未安装 OCR 依赖…（No module named 'rapidocr'）」，
-但模块其实在包里——真正缺的是 onnxruntime/capi 下的两个 DLL（21.6MB + 22.4MB）。
-两者都表现为 ImportError，从报错完全看不出区别。
+真实事故（2026-12-10）：打包后的托盘报「未安装 OCR 依赖」，
+但模块其实在包里——真正缺的是 C 扩展的 DLL。
+「模块不在」和「DLL 不在」都表现为 ImportError，从报错完全看不出区别。
 
 doctor 把每一层的真实状态打出来，一眼能定位。这条测试守它的输出形态。
+
+2026-12-11 换栈后（rapidocr → tesserocr）：
+- 「真的能用」的判据变成「当场生成一张二维码再解它」，不只是模块可导入
+- 缺的语言包现在报 `找不到 tessdata 语言包`，不是 `No module named`
 """
 
 from __future__ import annotations
@@ -61,9 +64,41 @@ class TestDoctorOutput:
         from dlhelper import ocr
 
         def boom():
-            raise RuntimeError("模拟：No module named 'rapidocr'")
+            raise RuntimeError("模拟：找不到 tessdata 语言包")
 
         monkeypatch.setattr(ocr, "_load_engine", boom)
         code, out = _run_doctor()
         assert "[FAIL] OCR" in out, f"OCR 坏了却没标出来：{out}"
         assert code != 0, "有失败但退出码是 0"
+
+
+class TestQrSelfCheckIsReal:
+    """二维码那一项必须**真的解码**，不能只看模块在不在。
+
+    2026-12-11 的教训：原来查 `tests/assets/qr_quark.png`，
+    但打包后 `tests/` 不在包内，doctor 永远报「无夹具，未做实测解码」
+    ——等于没验证，却看起来是 OK 的。
+    现在改成当场生成一张码再解它，任何环境下都能跑。
+    """
+
+    def test_doctor_reports_decoded_content(self):
+        _code, out = _run_doctor()
+        assert "实测解出" in out or "[FAIL] 二维码" in out, (
+            f"二维码那行既没说「实测解出」也没报 FAIL，"
+            f"说明自检没真的解码：{out}"
+        )
+
+    def test_selfcheck_generates_its_own_qr(self):
+        """不依赖 tests/assets，打包后也能跑。"""
+        from dlhelper.commands_ops import _selfcheck_qr
+
+        result = _selfcheck_qr()
+        # 没装 qrcode 时返回空串（降级），装了就必须解得出
+        try:
+            import qrcode  # noqa: F401
+        except ImportError:
+            assert result == ""
+        else:
+            assert "pan.quark.cn/s/selfcheck" in result, (
+                f"自检二维码解不出自己的内容：{result!r}"
+            )
