@@ -39,7 +39,13 @@ chaquopy {
     defaultConfig {
         version = "3.12"
 
-        buildPython("C:/Users/midori/AppData/Local/Programs/Python/Python312/python.exe")
+        // buildPython 不写死本机路径：默认 Chaquopy 会按 Python 版本去 PATH 里找
+        // （Windows 上依次试 py -3.12 / py -3 / python）。写死绝对路径的后果是
+        // 「换台机器或上 CI 就构建不了」，而且报错指向 Python 而不是路径配置。
+        // 需要覆盖时用环境变量 CHAQUOPY_BUILD_PYTHON，不要改这一行。
+        System.getenv("CHAQUOPY_BUILD_PYTHON")?.takeIf { it.isNotBlank() }?.let {
+            buildPython(it)
+        }
         pip {
             install("httpx")
             install("pycryptodome")
