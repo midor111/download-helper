@@ -36,4 +36,10 @@ object PythonBridge {
     fun parse(url: String, password: String): String = call("parse", url, password)
     fun directLinks(url: String, password: String, fidsJson: String): String =
         call("direct_links", url, password, fidsJson)
+
+    // 百度登录态（进程内环境注入；持久化由 SecurePrefs 负责）
+    fun applyBaiduLogin(bduss: String, stoken: String): String = call("apply_baidu_login", bduss, stoken)
+    fun verifyBaiduLogin(bduss: String, stoken: String): String = call("verify_baidu_login", bduss, stoken)
+    fun clearBaiduLogin(): String = call("clear_baidu_login")
+    fun baiduLoginStatus(): String = call("baidu_login_status")
 }

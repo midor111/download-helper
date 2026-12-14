@@ -17,8 +17,12 @@
 ## 装到手机上
 
 ```
-android/app/build/outputs/apk/debug/app-debug.apk   # 或 dist-android/DLHelper-0.1.0-arm64.apk
+dist-android/DLHelper-0.1.0-arm64.apk   # 直接装这个；它与 android/app/build/outputs/apk/debug/app-debug.apk 是同一份
 ```
+
+> 注意：构建脚本 (`android/build_apk.ps1`) 每次都会把新包同步到 `dist-android/`，
+> 两处 SHA256 一致（有测试 `test_dist_apk_is_synced_with_build_output` 兜底）。
+> 2026-12-14 曾因为只有 build 目录在更新、分发包停在旧版，真机装到的还是旧界面。
 
 - 只支持 **arm64** 设备（Chaquopy 3.12 只出 64 位），最低 **Android 8.0**（minSdk 26）
 - 这是 **debug 签名**，装的时候系统会提示「未知来源」，属正常
@@ -28,10 +32,16 @@ android/app/build/outputs/apk/debug/app-debug.apk   # 或 dist-android/DLHelper-
 ## 怎么用
 
 1. 复制网盘分享链接（或整段「我用夸克网盘给你分享了…」的文字）
-2. 打开 DL Helper → 粘贴 → 解析
+2. 打开 DL Helper → 粘贴 → 解析；也可以点「扫二维码」用相机扫分享码，或「从相册识别」选带二维码的截图
 3. 勾选文件 → 「取直链并推给 Ghost Downloader」
 
-也支持从别的应用**分享文本**给 DL Helper，链接会自动填进输入框。
+也支持从别的应用**分享文本或图片**给 DL Helper：文本自动填进输入框，图片会离线识别其中的二维码。
+
+- **百度账号**：设置 → 百度账号 → 去登录，粘贴 BDUSS / STOKEN（或整段 Cookie），验证通过后
+  用 Android Keystore 加密保存在本机，并注入本次进程供取链使用；可随时退出登录清除。
+  大文件（约 50MB 以上）登录后才能转存取链。
+- **扫码**：CameraX + ZXing core，纯离线、不依赖 GMS；只申请相机权限，相册走系统选择器不需要存储权限。
+- **剪贴板监听**：设置 → 自动处理 → 监听剪贴板；事件驱动不轮询，仅在本应用前台时生效。
 
 ## 与 Ghost Downloader 的两种接法
 

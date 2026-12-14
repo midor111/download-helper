@@ -72,4 +72,12 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     // 与 Ghost Downloader 的浏览器桥接通信（WebSocket）。版本与 GD 自身依赖对齐。
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // 扫码：CameraX 取帧 + ZXing core 纯 Java 解码。
+    // 不用 ML Kit：那是 GMS 依赖，国产无 GMS 机型装上就用不了（用户真机就是此类）。
+    val camerax = "1.4.2"
+    implementation("androidx.camera:camera-core:$camerax")
+    implementation("androidx.camera:camera-camera2:$camerax")
+    implementation("androidx.camera:camera-lifecycle:$camerax")
+    implementation("androidx.camera:camera-view:$camerax")
+    implementation("com.google.zxing:core:3.5.3")
 }

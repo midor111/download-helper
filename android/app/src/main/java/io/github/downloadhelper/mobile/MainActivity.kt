@@ -4,44 +4,75 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.View
-import android.view.ViewGroup
-import android.widget.*
+import android.widget.FrameLayout
+import android.widget.LinearLayout
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 主界面。
- *
- * 刻意不偏离 Ghost Downloader 的「用 GD 下载」这个分工：
- * 本应用只做「分享链接 → 直链」，下载交给 GD 安卓版。
- * 所以这里没有下载进度、没有文件写入权限。
- *
- * 界面风格按明亮扁平：浅彩底 + 白实心卡片 + 细彩边，不做玻璃和模态框。
+ * 主界面：收件台 / 队列 / 设置 + 文件选择、扫码、百度登录子页。
+ * 分工：只做“分享链接 → 直链 → 推给 GD”，下载交给 GD。
  */
 class MainActivity : AppCompatActivity() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private lateinit var urlInput: EditText
-    private lateinit var pwdInput: EditText
-    private lateinit var statusText: TextView
-    private lateinit var fileList: LinearLayout
-    private lateinit var actionButton: Button
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private lateinit var container: FrameLayout
 
+    internal lateinit var home: HomePage
+    private lateinit var picker: FilePickerPage
+    private lateinit var queuePage: QueuePage
+    internal lateinit var settingsPage: SettingsPage
+    // 扫码 / 百度登录页（功能另见 MainFeatures.kt，避免本文件超 20KB）
+    internal lateinit var scanPage: ScanPage
+    internal lateinit var baiduLoginPage: BaiduLoginPage
+    internal val baiduScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    enum class GdState { CONNECTED, OFFLINE, UNCONFIGURED }
+    var gdState: GdState = GdState.UNCONFIGURED
+        private set
+    var gdProbing: Boolean = false
+        private set
+
+    internal var page = PAGE_HOME
+    private var booted = false
+    private var lastBackAt = 0L
+    internal val pickImageLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent(),
+    ) { uri -> if (uri != null) recognizePickedImage(uri) }
+
+    // 解析结果（内存态）：当前分享与推送所需的上下文。
     private var currentUrl = ""
     private var currentPwd = ""
-    //: 勾选的文件 fid。默认全不选，避免误下（与桌面版同一约定）。
-    private val selected = mutableMapOf<String, JSONObject>()
+    private var currentTitle = ""
+    private var currentNetdisk = ""
+
+    // 上一次解析结果（旋转屏幕时保留）。
+    private var pendingFiles: JSONObject? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(buildUi())
+        container = FrameLayout(this).apply {
+            setBackgroundColor(Palette.BG)
+            // 不用 fitsSystemWindows：那会让系统自己加一层 padding，再叠加监听器里的
+            // updatePadding 就变成双重留白。这里只走 WindowInsetsCompat 监听器一条路。
+        }
+        home = HomePage(this)
+        picker = FilePickerPage(this)
+        queuePage = QueuePage(this)
+        settingsPage = SettingsPage(this)
+        scanPage = ScanPage(this)
+        baiduLoginPage = BaiduLoginPage(this)
+        setContentView(container)
+        applyEdgeToEdge(container)
+        restore(savedInstanceState)
+        showPage(page)
+        restoreBaiduLogin()
+        syncClipWatcher()
         handleSharedText(intent)
         // 先确认 Python 真起来了：这一步失败，后面所有动作都是噪声。
         scope.launch { reportPing() }
@@ -49,326 +80,263 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleSharedText(intent)
     }
 
-    /** 从别的应用「分享文本到本应用」时，把链接直接填进输入框。 */
+    /** 系统返回：子页回首页；已在首页则连按两次退出。 */
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (page == PAGE_SCAN) { leaveScan(); return }
+        if (page == PAGE_BAIDU_LOGIN) { leaveBaiduLogin(); return }
+        if (page != PAGE_HOME) { showPage(PAGE_HOME); return }
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBackAt < 2000) { super.onBackPressed(); return }
+        lastBackAt = now
+        home.snack("再按一次退出", Tone.INFO)
+    }
+
+    // ———————————————————— 页面切换 ————————————————————
+
+    fun showPage(target: Int) {
+        page = target
+        container.removeAllViews()
+        if (target != PAGE_SCAN) scanPage.release()
+        val view: View = when (target) {
+            PAGE_QUEUE -> { queuePage.render(LocalStore.queue(this)); queuePage.root }
+            PAGE_SETTINGS -> { settingsPage.refresh(); settingsPage.root }
+            PAGE_BAIDU_LOGIN -> { baiduLoginPage.refresh(); baiduLoginPage.root }
+            PAGE_SCAN -> scanPage.root
+            PAGE_PICKER -> picker.root
+            else -> home.root
+        }
+        container.addView(view, FrameLayout.LayoutParams(MATCH, MATCH))
+        if (target == PAGE_SCAN) scanPage.onShown()
+        if (target == PAGE_HOME) {
+            home.renderRecent(LocalStore.recent(this))
+            refreshConnChip()
+        }
+    }
+
+    private fun refreshConnChip() {
+        home.refreshConn()
+    }
+
+    private fun restore(state: Bundle?) {
+        if (state == null) return
+        page = state.getInt(KEY_PAGE, PAGE_HOME)
+        home.urlInput.setText(state.getString(KEY_URL, ""))
+        home.pwdInput.setText(state.getString(KEY_PWD, ""))
+        currentUrl = state.getString(KEY_CURL, "")
+        currentPwd = state.getString(KEY_CPWD, "")
+        currentTitle = state.getString(KEY_TITLE, "")
+        currentNetdisk = state.getString(KEY_NET, "")
+        val savedFiles = state.getString(KEY_FILES, null)
+        if (savedFiles != null) {
+            try {
+                val out = JSONObject(savedFiles)
+                if (out.optBoolean("ok")) {
+                    picker.bind(out, currentUrl, currentPwd)
+                    booted = true
+                }
+            } catch (t: Throwable) { /* 恢复失败就回到首页空态 */ }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(KEY_PAGE, page)
+        outState.putString(KEY_URL, home.urlInput.text.toString())
+        outState.putString(KEY_PWD, home.pwdInput.text.toString())
+        outState.putString(KEY_CURL, currentUrl)
+        outState.putString(KEY_CPWD, currentPwd)
+        outState.putString(KEY_TITLE, currentTitle)
+        outState.putString(KEY_NET, currentNetdisk)
+        pendingFiles?.let { outState.putString(KEY_FILES, it.toString()) }
+    }
+
     private fun handleSharedText(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND) return
+        if (intent.type?.startsWith("image/") == true) {
+            handleSharedImage(intent)
+            return
+        }
         val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
-        urlInput.setText(text)
-        status("已从其他应用收到文本，点「解析」继续", Tone.INFO)
+        home.urlInput.setText(text)
+        home.urlInput.setSelection(text.length)
+        showPage(PAGE_HOME)
+        home.snack("已从其他应用收到文本，点「解析」继续", Tone.INFO)
     }
 
-    // ---------------------------------------------------------------- 界面
+    // ———————————————————— 首页动作 ————————————————————
 
-    private fun buildUi(): View {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(ContextCompat.getColor(this@MainActivity, R.color.page_bg))
-            setPadding(dp(16), dp(24), dp(16), dp(24))
-        }
-        val scroll = ScrollView(this)
-        val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        scroll.addView(inner)
-        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-
-        // 标题
-        inner.addView(TextView(this).apply {
-            text = "网盘直链 → Ghost Downloader"
-            textSize = 20f
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.ink))
-            setPadding(0, 0, 0, dp(4))
-        })
-        inner.addView(TextView(this).apply {
-            text = "粘贴分享链接，解析出直链后推给 Ghost Downloader 下载"
-            textSize = 13f
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.muted))
-            setPadding(0, 0, 0, dp(16))
-        })
-
-        // 输入卡片
-        val inputCard = card()
-        inputCard.addView(label("分享链接"))
-        urlInput = EditText(this).apply {
-            hint = "https://pan.quark.cn/s/..."
-            textSize = 15f
-            setSingleLine(false)
-            background = fill(Color.parseColor("#F4F6FB"), dp(10).toFloat())
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-        }
-        inputCard.addView(urlInput)
-        inputCard.addView(label("提取码（有就填）"))
-        pwdInput = EditText(this).apply {
-            hint = "可选"
-            textSize = 15f
-            setSingleLine(true)
-            background = fill(Color.parseColor("#F4F6FB"), dp(10).toFloat())
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-        }
-        inputCard.addView(pwdInput)
-        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-
-        /** 横向排里按权重平分：权重由父容器下发给子控件，而不是写在按钮自己身上。 */
-        fun addWeighted(button: Button, weight: Float) {
-            btnRow.addView(
-                button,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight),
-            )
-        }
-
-        addWeighted(secondaryButton("粘贴") { pasteFromClipboard() }, 0.8f)
-        addWeighted(
-            secondaryButton("GD 设置") {
-                showBridgeSettings {
-                    val paired = BridgePrefs.isPaired(this)
-                    status(
-                        if (paired) "桥接已配置，直链会连 Ghost Downloader 推送"
-                        else "已保存（未填令牌，仍走系统分享）",
-                        if (paired) Tone.OK else Tone.WARN,
-                    )
-                }
-            },
-            0.8f,
-        )
-        actionButton = primaryButton("解析") { startParse() }
-        addWeighted(actionButton, 1.6f)
-        inputCard.addView(btnRow, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(12) })
-        inner.addView(inputCard)
-
-        // 状态卡片
-        val statusCard = card()
-        statusCard.addView(TextView(this).apply { text = "状态"; textSize = 13f
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.muted)) })
-        statusText = TextView(this).apply {
-            text = "启动中…"
-            textSize = 15f
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.ink))
-            setPadding(0, dp(6), 0, 0)
-        }
-        statusCard.addView(statusText)
-        inner.addView(statusCard)
-
-        // 文件卡片
-        val listCard = card()
-        listCard.addView(label("文件"))
-        fileList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        listCard.addView(fileList)
-        inner.addView(listCard)
-
-        return root
-    }
-
-    private fun pasteFromClipboard() {
+    fun pasteFromClipboard() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-        if (text.isBlank()) { status("剪贴板是空的", Tone.WARN); return }
-        urlInput.setText(text)
-        status("已从剪贴板粘贴", Tone.INFO)
+        if (text.isBlank()) { home.snack("剪贴板是空的", Tone.WARN); return }
+        home.urlInput.setText(text)
+        home.urlInput.setSelection(text.length)
+        home.snack("已从剪贴板粘贴", Tone.INFO)
     }
 
-    private fun startParse() {
-        val raw = urlInput.text.toString().trim()
-        if (raw.isEmpty()) { status("先填分享链接", Tone.WARN); return }
-        actionButton.isEnabled = false
-        status("解析中…", Tone.INFO)
-        fileList.removeAllViews()
-        selected.clear()
+    fun startParse() {
+        val raw = home.urlInput.text.toString().trim()
+        if (raw.isEmpty()) { home.snack("先填分享链接", Tone.WARN); return }
+        home.setParsing(true)
+        home.snack("解析中…", Tone.INFO)
         scope.launch {
             val out: JSONObject = withContext(Dispatchers.IO) {
-                // 先识别：用户可能粘的是「我用夸克网盘给你分享了…」这种整段话
                 val extracted = PythonBridge.extract(raw)
                 val ex = JSONObject(extracted)
-                if (!ex.optBoolean("ok")) {
-                    return@withContext ex
-                }
+                if (!ex.optBoolean("ok")) return@withContext ex
                 val shares = ex.optJSONArray("shares") ?: JSONArray()
                 if (shares.length() == 0) {
-                    return@withContext JSONObject()
-                        .put("ok", false)
+                    return@withContext JSONObject().put("ok", false)
                         .put("error", "这段文字里没有认出网盘分享链接")
                 }
                 val s = shares.getJSONObject(0)
-                currentUrl = s.optString("url")
-                currentPwd = pwdInput.text.toString().trim()
-                    .ifEmpty { s.optString("password") }
-                JSONObject(PythonBridge.parse(currentUrl, currentPwd))
+                val url = s.optString("url")
+                val pwd = home.pwdInput.text.toString().trim().ifEmpty { s.optString("password") }
+                val parsed = JSONObject(PythonBridge.parse(url, pwd))
+                if (parsed.optBoolean("ok")) {
+                    currentUrl = url
+                    currentPwd = pwd
+                    currentTitle = parsed.optString("title")
+                    currentNetdisk = parsed.optString("netdisk")
+                    val label = s.optString("netdisk_label").ifEmpty { netdiskLabel(currentNetdisk) }
+                    parsed.put("label", label)
+                    parsed.put("_url", url)
+                    parsed.put("_pwd", pwd)
+                    pendingFiles = parsed
+                    LocalStore.remember(
+                        this@MainActivity,
+                        RecentItem(
+                            url = url, netdisk = currentNetdisk, label = label,
+                            title = currentTitle, fileCount = parsed.optJSONArray("files")?.length() ?: 0,
+                            at = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+                parsed
             }
-            actionButton.isEnabled = true
-            renderParse(out)
-        }
-    }
-
-    /**
-     * 确认 Python 起来了。
-     *
-     * 必须放到 IO 线程：这里会触发 Chaquopy 的 initPython（解压 stdlib、
-     * 加载 .imy），首次通常要几秒。在主线程做会让启动瞬间白屏/卡死——
-     * 而它恰好是应用启动后第一个动作，所以这个位置尤其重要。
-     */
-    private suspend fun reportPing() {
-        val out = withContext(Dispatchers.IO) { JSONObject(PythonBridge.ping()) }
-        if (out.optBoolean("ok")) {
-            val disks = out.optJSONArray("netdisks")?.length() ?: 0
-            status("Python ${out.optString("python")} 就绪，已注册 $disks 个网盘", Tone.OK)
-        } else {
-            status(out.optString("error", "Python 启动失败"), Tone.ERROR)
-        }
-    }
-
-    private fun renderParse(out: JSONObject) {
-        if (!out.optBoolean("ok")) {
-            status(out.optString("error", "解析失败"), Tone.ERROR)
-            return
-        }
-        val files = out.optJSONArray("files") ?: JSONArray()
-        val title = out.optString("title").ifEmpty { "（无标题分享）" }
-        status("$title · ${files.length()} 个文件", Tone.OK)
-
-        // 百度这类「直链带不了头」的网盘，必须在这里提前说清楚，
-        // 而不是等用户点完才发现下不动（任务卡 C4）。
-        val note = out.optString("note")
-        if (note.isNotEmpty()) {
-            fileList.addView(warningRow(note))
-        }
-        // 手机端的能力缺口（如百度大文件需登录转存）也必须提前显示。
-        val limit = out.optString("limit")
-        if (limit.isNotEmpty()) {
-            fileList.addView(warningRow(limit))
-        }
-
-        val rows = mutableListOf<Pair<JSONObject, CheckBox>>()
-        for (i in 0 until files.length()) {
-            val f = files.getJSONObject(i)
-            val row = fileRow(f) { checked ->
-                if (checked) selected[f.optString("fid")] = f
-                else selected.remove(f.optString("fid"))
+            home.setParsing(false)
+            if (!out.optBoolean("ok")) {
+                home.snack(out.optString("error", "解析失败"), Tone.ERROR)
+                return@launch
             }
-            rows.add(f to row.second)
-            fileList.addView(row.first)
+            val files = out.optJSONArray("files") ?: JSONArray()
+            picker.bind(out, currentUrl, currentPwd)
+            booted = true
+            showPage(PAGE_PICKER)
+            if (files.length() == 0) {
+                picker.bindEmpty()
+                home.snack("这个分享里没有可下载的文件", Tone.WARN)
+            }
         }
-
-        // 全选/清空：分享常常几十个文件，逐个点是劝退级体验。
-        if (rows.size > 1) {
-            val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val half = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            bar.addView(
-                secondaryButton("全选") {
-                    selected.clear()
-                    rows.forEach { (f, cb) ->
-                        cb.isChecked = true
-                        selected[f.optString("fid")] = f
-                    }
-                },
-                half,
-            )
-            bar.addView(
-                secondaryButton("清空") {
-                    rows.forEach { (_, cb) -> cb.isChecked = false }
-                    selected.clear()
-                },
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-            )
-            fileList.addView(bar)
-        }
-
-        // 发送按钮要明显区别于上面的操作：单独一段间距，且整行宽。
-        val send = sendButton()
-        fileList.addView(
-            send,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(12) },
-        )
     }
 
+    fun openRecent(item: RecentItem) {
+        home.urlInput.setText(item.url)
+        home.urlInput.setSelection(item.url.length)
+        home.pwdInput.setText("")
+        startParse()
+    }
 
-    private fun sendButton(): Button = primaryButton("取直链并推给 Ghost Downloader") {
-        if (selected.isEmpty()) { status("先勾选要下载的文件", Tone.WARN); return@primaryButton }
-        status("正在取直链…", Tone.INFO)
+    // ———————————————————— 推送 ————————————————————
+
+    fun pushSelected(url: String, pwd: String, selected: List<JSONObject>) {
+        if (selected.isEmpty()) { home.snack("先勾选要下载的文件", Tone.WARN); return }
+        home.snack("正在取直链…", Tone.INFO)
         scope.launch {
-            val fids = JSONArray(selected.keys.toList()).toString()
+            val fids = JSONArray(selected.map { it.optString("fid") }).toString()
             val out = withContext(Dispatchers.IO) {
-                JSONObject(PythonBridge.directLinks(currentUrl, currentPwd, fids))
+                JSONObject(PythonBridge.directLinks(url, pwd, fids))
             }
             if (!out.optBoolean("ok")) {
-                status(out.optString("error", "取直链失败"), Tone.ERROR)
+                failAll(selected, out.optString("error", "取直链失败"))
                 return@launch
             }
             val links = out.optJSONArray("links") ?: JSONArray()
-            if (links.length() == 0) { status("没有取到任何直链", Tone.ERROR); return@launch }
-
-            // 组装成桥接任务。headers 一并带过去——这正是走桥接而不走分享的理由：
-            // 百度这类直链必须带 UA+Cookie，纯文本分享传不了头。
-            val items = mutableListOf<LinkItem>()
-            for (i in 0 until links.length()) {
-                val l = links.getJSONObject(i)
-                val h = HashMap<String, String>()
-                l.optJSONObject("extra_headers")?.let { obj ->
-                    obj.keys().forEach { k -> h[k] = obj.optString(k) }
+            if (links.length() == 0) { failAll(selected, "没有取到任何直链"); return@launch }
+            val failDesc = HashMap<String, String>()
+            out.optJSONArray("failed")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val f = arr.optJSONObject(i) ?: continue
+                    failDesc[f.optString("fid")] = f.optString("error", "取直链失败")
                 }
-                items.add(
-                    LinkItem(
-                        url = l.optString("url"),
-                        name = l.optString("name"),
-                        size = l.optLong("size"),
-                        headers = h,
-                    ),
-                )
             }
-
-            val host = BridgePrefs.host(this@MainActivity)
-            val token = BridgePrefs.token(this@MainActivity)
-            val port = BridgePrefs.port(this@MainActivity)
-
-            if (token.isBlank()) {
-                // 没配对过就别假装推送成功：直接用系统分享，并告诉用户怎么配上桥接。
-                status(
-                    "还没填 GD 配对令牌，已改用系统分享。带上令牌走桥接，才能把 UA/Cookie " +
-                        "一起交给 GD（百度那种直链靠这个才下得动）。",
-                    Tone.WARN,
-                )
-                shareToGhost(items.map { it.url })
-                return@launch
-            }
-
-            val portToUse = port.takeIf { it > 0 }
-                ?: withContext(Dispatchers.IO) { GhostBridge.firstReachablePort(host) }
-            if (portToUse == null) {
-                statusAcceptUnverified(
-                    "在 ${portList} 上都没找到 Ghost Downloader。" +
-                        "请确认 GD 已在后台运行；安卓端是否开放这些端口尚未在真机验证。",
-                )
-                shareToGhost(items.map { it.url })
-                return@launch
-            }
-
-            val res = withContext(Dispatchers.IO) { GhostBridge.push(host, portToUse, token, items) }
-            if (res.ok) {
-                status("已推送给 Ghost Downloader：${res.message}", Tone.OK)
-            } else {
-                // 桥接失败要退回分享，但必须说清楚代价：需要请求头的文件会下不动。
-                val needHeaders = items.count { it.headers.isNotEmpty() }
-                val extra = if (needHeaders > 0) {
-                    "。其中 $needHeaders 个文件需要请求头，改走分享后会 403"
-                } else {
-                    ""
+            deliver(links, failDesc)
+            // 取链失败的文件也要进队列写明原因。
+            if (failDesc.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                val recs = selected.mapNotNull { f ->
+                    val fid = f.optString("fid")
+                    failDesc[fid]?.let { TaskRecord(0, f.optString("name"), "FAILED", it, now) }
                 }
-                statusAcceptUnverified("桥接失败：${res.message}，已改用系统分享$extra")
-                shareToGhost(items.map { it.url })
+                LocalStore.appendQueue(this@MainActivity, recs)
             }
+            // 结果回首页用底部确认条报告。
+            showPage(PAGE_HOME)
         }
+    }
+
+    private suspend fun deliver(links: JSONArray, failDesc: Map<String, String>) {
+        val items = mutableListOf<LinkItem>()
+        for (i in 0 until links.length()) {
+            val l = links.getJSONObject(i)
+            val h = HashMap<String, String>()
+            l.optJSONObject("extra_headers")?.let { obj -> obj.keys().forEach { k -> h[k] = obj.optString(k) } }
+            items.add(LinkItem(url = l.optString("url"), name = l.optString("name"), size = l.optLong("size"), headers = h))
+        }
+        val host = BridgePrefs.host(this)
+        val token = BridgePrefs.token(this)
+        val port = BridgePrefs.port(this)
+
+        if (token.isBlank()) {
+            gdState = GdState.UNCONFIGURED
+            recordAll(items, "FAILED", "未配置 GD：已改用系统分享，直链不能带请求头")
+            home.snack("还没填 GD 配对令牌，已改用系统分享。带上令牌走桥接，才能把 UA/Cookie 一起交给 GD。", Tone.WARN)
+            shareToGhost(items.map { it.url })
+            return
+        }
+        val portToUse = port.takeIf { it > 0 } ?: withContext(Dispatchers.IO) { GhostBridge.firstReachablePort(host) }
+        if (portToUse == null) {
+            gdState = GdState.OFFLINE
+            recordAll(items, "FAILED", "没找到 Ghost Downloader（端口都试过）：已改用系统分享")
+            home.snack("没找到 Ghost Downloader，已改用系统分享。请确认 GD 正在运行，或在设置里检查地址。", Tone.WARN)
+            shareToGhost(items.map { it.url })
+            return
+        }
+        val res = withContext(Dispatchers.IO) { GhostBridge.push(host, portToUse, token, items) }
+        if (res.ok) {
+            gdState = GdState.CONNECTED
+            recordAll(items, "SUBMITTED", "已交给 Ghost Downloader")
+            home.snack("已交给 GD · ${res.message}（${friendlyTime(System.currentTimeMillis())}）", Tone.OK, action = "查看")
+        } else {
+            val needHeaders = items.count { it.headers.isNotEmpty() }
+            val extra = if (needHeaders > 0) "。其中 $needHeaders 个文件需要请求头，改走分享后会 403" else ""
+            gdState = GdState.OFFLINE
+            recordAll(items, "FAILED", "桥接失败：${res.message}；已改用系统分享$extra")
+            home.snack("桥接失败：${res.message}，已改用系统分享$extra", Tone.WARN)
+            shareToGhost(items.map { it.url })
+        }
+        if (page == PAGE_HOME) home.renderRecent(LocalStore.recent(this))
+    }
+
+    private fun failAll(selected: List<JSONObject>, message: String) {
+        val now = System.currentTimeMillis()
+        LocalStore.appendQueue(this, selected.map { TaskRecord(0, it.optString("name"), "FAILED", message, now) })
+        home.snack(message, Tone.ERROR, action = "查看")
+    }
+
+    private fun recordAll(items: List<LinkItem>, state: String, detail: String) {
+        val now = System.currentTimeMillis()
+        LocalStore.appendQueue(this, items.map { TaskRecord(0, it.name, state, detail, now) })
     }
 
     /**
      * 把直链交给 Ghost Downloader。
-     *
-     * 用 ACTION_SEND 分享文本：GD 安卓端收到分享文本后会自动提取其中的链接建任务
-     * （官方文档「接收分享」一节）。如果用户没装 GD，就会看到系统的选择器，
-     * 这比静默失败诚实。
+     * 用 ACTION_SEND 分享文本：GD 安卓端收到分享文本后会自动提取链接建任务。
      */
     private fun shareToGhost(urls: List<String>) {
         val text = urls.joinToString("\n")
@@ -381,47 +349,108 @@ class MainActivity : AppCompatActivity() {
         startActivity(Intent.createChooser(send, "用 Ghost Downloader 打开"))
     }
 
-    // ---------------------------------------------------------------- 状态
+    // ———————————————————— 队列 / 设置 ————————————————————
 
-    enum class Tone { OK, INFO, WARN, ERROR }
-
-    /**
-     * 状态必须跟着真实结果显示：颜色与文案一起变，不能只说「完成」。
-     *
-     * 文案里不许出现没有依据的成功字眼——桥接没验证就说没验证（见
-     * [statusAcceptUnverified]），这是任务卡 C4 的硬要求。
-     */
-    private fun status(text: String, tone: Tone) {
-        statusText.text = text
-        statusText.setTextColor(
-            ContextCompat.getColor(
-                this,
-                when (tone) {
-                    Tone.OK -> R.color.ok
-                    Tone.INFO -> R.color.muted
-                    Tone.WARN -> R.color.warn
-                    Tone.ERROR -> R.color.danger
-                },
-            ),
-        )
+    fun refreshQueue() {
+        queuePage.render(LocalStore.queue(this))
     }
 
-    /** 探测顺序的文案，来自 GhostBridge，避免界面上硬编码一串端口。 */
-    private val portList: String
-        get() = GhostBridge.portsText()
+    fun openRecord(r: TaskRecord) {
+        home.snack("这条是「${r.name}」的推送记录", Tone.INFO)
+        showPage(PAGE_HOME)
+    }
 
-    /**
-     * 「未在真机验证」的状态提示。
-     *
-     * 与 [status] 分开写，是为了让源码里一眼能看出哪些结论是实测的、
-     * 哪些是照协议推的。任务卡 C4 要求不许把没验证过的推送说成成功。
-     */
-    private fun statusAcceptUnverified(text: String) {
-        status("$text（此路径尚未在真机验证）", Tone.WARN)
+    /** 带令牌探测：hello→hello_ack 成功才算连上。 */
+    fun testConnection(announce: Boolean = true) {
+        if (gdProbing) return
+        val token = BridgePrefs.token(this)
+        if (token.isBlank()) {
+            gdState = GdState.UNCONFIGURED
+            settingsPage.refresh(); home.refreshConn()
+            if (announce) toast("还没填配对令牌：下载会改用系统分享")
+            return
+        }
+        gdProbing = true
+        settingsPage.refresh()
+        scope.launch {
+            val host = BridgePrefs.host(this@MainActivity)
+            val port = BridgePrefs.port(this@MainActivity)
+            val portToUse = if (port > 0) port else withContext(Dispatchers.IO) { GhostBridge.firstReachablePort(host) }
+            if (portToUse == null) {
+                gdProbing = false
+                gdState = GdState.OFFLINE
+                settingsPage.refresh(); home.refreshConn()
+                if (announce) toast("连不上 Ghost Downloader：确认它正在运行，或到设置里改地址")
+                return@launch
+            }
+            val res = withContext(Dispatchers.IO) { GhostBridge.probe(host, portToUse, token) }
+            gdProbing = false
+            gdState = if (res.ok) GdState.CONNECTED else GdState.OFFLINE
+            settingsPage.refresh(); home.refreshConn()
+            if (announce) toast(if (res.ok) "已连上 Ghost Downloader，配对令牌有效" else "配对失败：${res.message}")
+        }
+    }
+
+    fun onBridgeChanged() {
+        gdState = if (BridgePrefs.token(this).isBlank()) GdState.UNCONFIGURED else gdState
+        settingsPage.refresh(); home.refreshConn()
+        picker.refreshWhere()
+        if (BridgePrefs.token(this).isNotBlank()) testConnection(announce = true)
+    }
+
+    // ———————————————————— Python 就绪 ————————————————————
+
+    /** 确认 Python 起来了；首次解压 stdlib 较慢，放到 IO 线程。 */
+    private suspend fun reportPing() {
+        val out = withContext(Dispatchers.IO) { JSONObject(PythonBridge.ping()) }
+        if (out.optBoolean("ok")) {
+            val disks = out.optJSONArray("netdisks")?.length() ?: 0
+            home.snack("解析引擎已就绪 · 支持 $disks 个网盘", Tone.INFO)
+            // Python 可能刚初始化完：再注入一次已保存的百度登录态，确保冷启动后取链真的带上。
+            restoreBaiduLoginNow()
+            if (BridgePrefs.token(this).isNotBlank()) testConnection(announce = false)
+        } else {
+            home.snack(out.optString("error", "Python 启动失败"), Tone.ERROR)
+        }
+    }
+
+    fun toast(msg: String) {
+        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 剪贴板只在前台监听（Android 10+ 限制后台读剪贴板；也避免离开后还挂事件）。
+        syncClipWatcher()
+    }
+
+    override fun onPause() {
+        detachClipListener()
+        super.onPause()
     }
 
     override fun onDestroy() {
+        detachClipListener()
+        try { scanPage.release() } catch (t: Throwable) { /* 尚未初始化 */ }
+        baiduScope.cancel()
         scope.cancel()
         super.onDestroy()
+    }
+
+    companion object {
+        const val PAGE_HOME = 0
+        const val PAGE_PICKER = 1
+        const val PAGE_QUEUE = 2
+        const val PAGE_SETTINGS = 3
+        const val PAGE_SCAN = 4
+        const val PAGE_BAIDU_LOGIN = 5
+        private const val KEY_PAGE = "page"
+        private const val KEY_URL = "url"
+        private const val KEY_PWD = "pwd"
+        private const val KEY_CURL = "curl"
+        private const val KEY_CPWD = "cpwd"
+        private const val KEY_TITLE = "title"
+        private const val KEY_NET = "net"
+        private const val KEY_FILES = "files"
     }
 }

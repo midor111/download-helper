@@ -278,7 +278,7 @@ jobs:
             需要先装 [Ghost Downloader](https://github.com/XiaoYouChR/Ghost-Downloader-3)，
             程序会自动探测 `ghd.exe`，也可用环境变量 `DLHELPER_GHD` 指定路径。
 
-            手机版仍未在真机上完整验证过（能构建、能验签、包内容已核对，
-            但端到端下载未确认），详见 `docs/android-status.md`。
+            手机版已在真机上验证过界面与扫码，GD 桥接建任务有一次成功样本；
+            真实百度凭据登录等其余项仍在 `docs/android-status.md` 中如实标注为未验证。
 
             完整改动见 [CHANGELOG](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)。

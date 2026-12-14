@@ -32,5 +32,18 @@ try {
 
 $Apk = Join-Path $Repo "android\app\build\outputs\apk\debug\app-debug.apk"
 if (-not (Test-Path $Apk)) { throw "构建结束但没有产物：$Apk" }
+
+# 分发路径：README 指向的就是它。曾经它停在旧包，用户按文档装到的是旧界面
+# （2026-12-14 真机截图实锤：按钮还是旧样式）。构建完就同步，两处保持同一份。
+$DistDir = Join-Path $Repo "dist-android"
+$DistApk = Join-Path $DistDir "DLHelper-0.1.0-arm64.apk"
+if (-not (Test-Path $DistDir)) { New-Item -ItemType Directory -Path $DistDir | Out-Null }
+Copy-Item -LiteralPath $Apk -Destination $DistApk -Force
+
+$Hash = (Get-FileHash -LiteralPath $Apk -Algorithm SHA256).Hash
+$DistHash = (Get-FileHash -LiteralPath $DistApk -Algorithm SHA256).Hash
+if ($Hash -ne $DistHash) { throw "分发 APK 与构建产物不一致：$DistApk" }
 $Size = [math]::Round((Get-Item $Apk).Length / 1MB, 1)
 Write-Host "OK  $Apk  ($Size MB)"
+Write-Host "SYNC  $DistApk  (sha256 $Hash)"
+Write-Host "提示：手机上请安装上面这个分发路径的包（或 build 目录里同一份）。"

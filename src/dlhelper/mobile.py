@@ -141,7 +141,7 @@ def parse(url: str, password: str = "") -> str:
 #: BDUSS+STOKEN 登录，而手机界面目前没有登录入口（见 docs/android-status.md）。
 #: 这不是 bug，是尚未实现；但必须提前告知，否则用户会以为「点一下就能下」。
 _MOBILE_LIMITS = {
-    "baidu": "百度大文件（约 50MB 以上）需要登录后转存才能取链，手机版暂不支持登录，这类文件会失败。",
+    "baidu": "百度大文件（约 50MB 以上）需要登录后转存才能取链。请到「设置 → 百度账号」登录（填 BDUSS 与 STOKEN）；未登录时这类文件会失败。",
 }
 
 
@@ -156,8 +156,21 @@ def _readable(exc: BaseException) -> str:
 
 
 def limits_of(netdisk: str) -> str:
-    """这个网盘在手机端的已知限制；没有限制返回空串。"""
+    """这个网盘在手机端的已知限制；没有限制返回空串。
+
+    百度大文件：未登录时说清「要先去设置登录」；已登录（进程里已注入完整
+    BDUSS+STOKEN）时不再显示这条限制，避免界面提示与真实状态不符。
+    """
+    if netdisk == "baidu" and _baidu_env_ready():
+        return ""
     return _MOBILE_LIMITS.get(netdisk, "")
+
+
+def _baidu_env_ready() -> bool:
+    """进程里是否已注入完整的百度登录态（BDUSS + STOKEN）。"""
+    import os
+
+    return bool(os.environ.get(_BAIDU_ENV_BDUSS)) and bool(os.environ.get(_BAIDU_ENV_STOKEN))
 
 
 #: 哪些网盘的直链**不需要任何请求头**。
@@ -233,3 +246,122 @@ def direct_links(url: str, password: str, fids_json: str) -> str:
             )
     except Exception as exc:  # noqa: BLE001
         return _err(_readable(exc), traceback.format_exc())
+
+
+# ———————————————————— 手机端登录态（2026-12-14） ————————————————————
+#
+# 桌面端把 BDUSS/STOKEN 写进用户环境变量，解析层（baidu.py）从
+# DLHELPER_BAIDU_BDUSS / DLHELPER_BAIDU_STOKEN 读。安卓没有 setx，
+# 由 Kotlin 侧用 Keystore 加密保存，再在启动时调 apply_baidu_login()
+# 注入当前进程环境变量——解析层一行不改，依旧走同一个 BaiduClient。
+
+_BAIDU_ENV_BDUSS = "DLHELPER_BAIDU_BDUSS"
+_BAIDU_ENV_STOKEN = "DLHELPER_BAIDU_STOKEN"
+
+
+def apply_baidu_login(bduss: str, stoken: str) -> str:
+    """把百度登录态注入当前进程环境（供 baidu.py 读取）；空值则清除。"""
+    import os
+
+    if bduss:
+        os.environ[_BAIDU_ENV_BDUSS] = bduss
+    else:
+        os.environ.pop(_BAIDU_ENV_BDUSS, None)
+    if stoken:
+        os.environ[_BAIDU_ENV_STOKEN] = stoken
+    else:
+        os.environ.pop(_BAIDU_ENV_STOKEN, None)
+    return json.dumps(
+        {"ok": True, "logged_in": bool(bduss and stoken)}, ensure_ascii=False
+    )
+
+
+def baidu_login_status() -> str:
+    """当前进程里是否已注入完整百度登录态（只回答有无，不回传凭据）。"""
+    import os
+
+    return json.dumps(
+        {
+            "ok": True,
+            "logged_in": bool(os.environ.get(_BAIDU_ENV_BDUSS))
+            and bool(os.environ.get(_BAIDU_ENV_STOKEN)),
+        },
+        ensure_ascii=False,
+    )
+
+
+def normalize_baidu_login(bduss: str, stoken: str = "") -> str:
+    """把用户粘贴的两栏整理成规范的 (BDUSS, STOKEN)。
+
+    界面文案承诺「整段 Cookie 也可以直接粘进来，会自动拆开」。用户可能：
+    - 两个框分别贴值，或某一行贴成 "BDUSS=xxx" / "Bearer xxx"；
+    - 只在 BDUSS 一个框里贴整段 Cookie（含 BDUSS=…; STOKEN=…; 其它项）；
+    - 两个框都贴了整段 Cookie。
+    直接用桌面端 _normalize_* 的同一规则提取（不重写一份），再组合。
+    只回传 ok / bduss / stoken / missing，绝不回传日志。
+    """
+    from .baidu import _normalize_bduss, _normalize_cookie_value
+
+    b_raw = (bduss or "").strip()
+    s_raw = (stoken or "").strip()
+    # 两个框任意一个可能是整段 Cookie：先从原文里找，找不到再按单值规则取。
+    import re as _re
+
+    def _find(raw: str, name: str) -> str:
+        m = _re.search(r"(?:^|[;\s])" + name + r"=([^;\s]+)", raw)
+        return m.group(1).strip() if m else ""
+
+    b = _find(b_raw, "BDUSS") or _find(s_raw, "BDUSS") or _normalize_bduss(b_raw)
+    s = _find(s_raw, "STOKEN") or _find(b_raw, "STOKEN") or _normalize_cookie_value(s_raw, "STOKEN")
+    missing = [n for n, v in (("BDUSS", b), ("STOKEN", s)) if not v]
+    return json.dumps(
+        {
+            "ok": not missing,
+            "bduss": b,
+            "stoken": s,
+            "missing": missing,
+            "error": ("" if not missing else "BDUSS 和 STOKEN 都要填，缺一个登录态就不完整（缺 " + "、".join(missing) + "）"),
+        },
+        ensure_ascii=False,
+    )
+
+
+def verify_baidu_login(bduss: str, stoken: str) -> str:
+    """验证 BDUSS+STOKEN 是否是完整登录态。
+
+    复用桌面端 credential_store.verify_baidu_login（同一判据：能取到 bdstoken），
+    不在这里重写一份。先按 normalize_baidu_login 规范化（支持单框整段 Cookie）；
+    验证期间临时注入环境，结束后恢复原值，这样"验证失败不改变已生效的登录态"。
+    """
+    _ensure_registered()
+    norm = json.loads(normalize_baidu_login(bduss, stoken))
+    bduss = norm.get("bduss", "")
+    stoken = norm.get("stoken", "")
+    if not norm.get("ok"):
+        return _err(norm.get("error") or "BDUSS 和 STOKEN 都要填，缺一个登录态就不完整")
+    import os
+
+    from .credential_store import verify_baidu_login as _verify
+
+    saved = {k: os.environ.get(k) for k in (_BAIDU_ENV_BDUSS, _BAIDU_ENV_STOKEN)}
+    os.environ[_BAIDU_ENV_BDUSS] = bduss
+    os.environ[_BAIDU_ENV_STOKEN] = stoken
+    try:
+        verified, detail = _verify(bduss, stoken)
+    except Exception as exc:  # noqa: BLE001 - 跨语言边界必须兜住
+        verified, detail = False, f"验证失败：{exc}"
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    if not verified:
+        return _err(detail or "登录态不完整")
+    # 回传规范化后的值，让 Kotlin 用同一份去加密保存与注入，避免两套解析口径。
+    return _ok(detail=detail, bduss=bduss, stoken=stoken)
+
+
+def clear_baidu_login() -> str:
+    """清除进程内注入的百度登录态。"""
+    return apply_baidu_login("", "")

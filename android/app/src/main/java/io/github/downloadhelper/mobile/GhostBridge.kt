@@ -148,6 +148,60 @@ object GhostBridge {
     /** 给界面显示用的端口列表文案，避免界面上硬编码一串数字。 */
     fun portsText(): String = PORTS.joinToString("/")
 
+    /**
+     * 带令牌的“测试连接”：发 hello 并等 hello_ack。
+     * 光看端口通不通不够——GD 可能开着但令牌是旧的。拿到 hello_ack 才说明配对可用。
+     * 与 push 共用同一套 client / 超时；任何不是 hello_ack 的回应都算失败并给出原因。
+     */
+    fun probe(host: String, port: Int, token: String): Result {
+        val url = "ws://$host:$port"
+        val done = CountDownLatch(1)
+        var outcome = Result(false, "没有收到 Ghost Downloader 的回应")
+        val request = Request.Builder().url(url).build()
+        val listener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+                val hello = JSONObject()
+                    .put("type", "hello")
+                    .put("requestId", UUID.randomUUID().toString())
+                    .put("protocolVersion", PROTOCOL_VERSION)
+                    .put("token", token)
+                    .put("extensionVersion", "1.0.0")
+                    .put("installType", "app")
+                webSocket.send(hello.toString())
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val msg = try { JSONObject(text) } catch (t: Throwable) { return }
+                when (msg.optString("type")) {
+                    "hello_ack" -> {
+                        outcome = Result(true, "已连接")
+                        webSocket.close(1000, null)
+                        done.countDown()
+                    }
+                    "error" -> {
+                        outcome = Result(false, msg.optString("message", "GD 返回错误"))
+                        webSocket.close(1000, null)
+                        done.countDown()
+                    }
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
+                outcome = Result(false, "连不上 Ghost Downloader：${t.message ?: t.javaClass.simpleName}")
+                done.countDown()
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                done.countDown()
+            }
+        }
+        client.newWebSocket(request, listener)
+        if (!done.await(6, TimeUnit.SECONDS)) {
+            return Result(false, "等待 Ghost Downloader 回应超时（$url）")
+        }
+        return outcome
+    }
+
     /** 逐个候选端口探测，第一个连上的就往下走。 */
     fun firstReachablePort(host: String): Int? = PORTS.firstOrNull { port ->
         try {

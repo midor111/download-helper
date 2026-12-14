@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import zipfile
 from pathlib import Path
 
@@ -92,3 +93,26 @@ def test_apk_contains_python_sources():
         tmp.unlink(missing_ok=True)
     missing = [m for m in REQUIRED_MODULES if m not in names]
     assert not missing, f"APK 里缺少这些模块：{missing}"
+
+def test_dist_apk_is_synced_with_build_output():
+    """两处 APK 必须是同一份：README 指向 dist-android，曾经它停在旧包导致用户装到旧界面。"""
+    dist = REPO / "dist-android" / "DLHelper-0.1.0-arm64.apk"
+    built = REPO / "android" / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
+    if not dist.exists() or not built.exists():
+        pytest.skip("还没有同时可检查的两处 APK（先跑 android/build_apk.ps1）")
+    assert hashlib.sha256(dist.read_bytes()).hexdigest() == hashlib.sha256(built.read_bytes()).hexdigest(), (
+        "dist-android 的分发 APK 与 build 目录产物不一致：请重新跑 android/build_apk.ps1 同步"
+    )
+
+
+def test_shipped_apk_contains_new_feature_classes():
+    """分发包里必须真有这次新增的类（不是旧包），并且构建脚本负责同步。"""
+    apk = REPO / "dist-android" / "DLHelper-0.1.0-arm64.apk"
+    if not apk.exists():
+        pytest.skip("还没有分发包（先跑 android/build_apk.ps1）")
+    with zipfile.ZipFile(apk) as z:
+        dex = b"".join(z.read(n) for n in z.namelist() if n.endswith(".dex")).decode("latin1")
+    for cls in ("PillButton", "BaiduLoginPage", "ScanPage", "QrDecoder", "SecurePrefs", "ClipWatcher", "ImageRecognition"):
+        assert cls in dex, f"分发包里没有新类 {cls}：多半是旧包或构建没编进去"
+    script = (REPO / "android" / "build_apk.ps1").read_text(encoding="utf-8")
+    assert "Copy-Item" in script and "dist-android" in script, "构建脚本必须自动同步分发包"
