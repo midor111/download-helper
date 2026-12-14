@@ -31,13 +31,25 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: 安装 Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: 接受许可并装 platform / build-tools
+      # 不用 android-actions/setup-android：它内部会 sdkmanager "tools"，
+      # 而新版 SDK 仓库已移除该包，于是整个 action 直接失败
+      # （实测报 Failed to find package tools）。
+      # GitHub 的 ubuntu runner 自带 Android SDK，直接用即可。
+      - name: 准备 Android SDK
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          echo "SDK_ROOT=$SDK_ROOT"
+          ls "$SDK_ROOT" || true
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" || true
+
+      - name: 校验构建工具就位
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          # 缺任何一个都该在这一步就失败，而不是等到 gradle 报看不懂的错。
+          test -d "$SDK_ROOT/platforms/android-35" || (echo "缺 platforms;android-35"; exit 1)
+          test -x "$SDK_ROOT/build-tools/35.0.0/aapt2" || (echo "缺 build-tools 35.0.0"; exit 1)
+          echo OK
 
       - name: 安装 Gradle 8.13
         uses: gradle/actions/setup-gradle@v4

@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.7.0
+
+**新增手机版（安卓轻壳 APK）。** 桌面端行为不变。
+
+### 新增（用户能感知的）
+
+- **安卓 APK**（arm64，Android 8.0+）：在手机上解析网盘分享链接，把取到的直链
+  推给 Ghost Downloader 安卓版下载。手机端只做「解析 → 取直链」，
+  下载仍由 GD 负责，所以不需要文件写入权限。
+- 支持从别的应用**分享文本**给 DL Helper，链接自动填入。
+- 六网盘链接识别与桌面端**共用同一份代码**（`src/` 直接挂载进 APK，
+  没有第二份实现）。
+- 推送方式：优先走 GD 的**浏览器桥接 WebSocket**（协议版本 2），
+  `create_task` 报文带 `headers`，百度这类需要 UA/Cookie 的直链也能下；
+  没配令牌或连不上时退回系统分享，并在界面上说明代价。
+
+### 已知限制（如实记录，未验证的不算通过）
+
+- **尚未在真机上验证**：APK 能构建、能验签、包内容已逐项核对，
+  但「装上去能否启动」与「GD 安卓端是否监听 14370」都还没确认。
+- 百度大文件（约 50MB+）需要登录后转存，手机界面**未做登录**，这类会失败；
+  界面上会提前提示，不会让用户白等。
+- 详见 `docs/android-status.md`（已验证 / 未验证）与
+  `docs/android-selfcheck.md`（自查记录）。
+
+### 内部
+
+- 新增 `src/dlhelper/mobile.py`：Kotlin 与 Python 之间的唯一入口，
+  返回值一律 JSON，异常在 Python 侧兜住、绝不跨边界抛出。
+- 新增 `tools/verify/gd_bridge_stub.py`：按 Ghost Downloader 的
+  `browser_service.py` 逐字段实现的协议桩。没有真机时，「报文对不对」
+  靠它证明，而不是靠肉眼看。
+- CI 增加安卓静态检查（协议报文、Kotlin 字段一致性、清单硬约束、20KB 限制），
+  不安装 Android SDK；另加 `android.yml`，打 tag 时构建 APK 并作为
+  Release 附件发布。
+- `tests/test_baidu.py` 拆出 `test_baidu_integration.py`，回到 20KB 以内。
+
 ## 0.6.0
 
 **新增四个网盘：UC、蓝奏云、蓝奏云优享、小飞机盘。** 现在共支持六个网盘。
