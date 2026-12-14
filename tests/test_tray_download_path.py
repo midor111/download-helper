@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 
 import pytest
@@ -216,12 +217,16 @@ class TestHintTracksRunnerState:
         win = MainWindow(tray)
         tray.window = win
 
-        runner.submit("下载 1 个文件", lambda: time.sleep(0.6))
+        # 同 test_hint_keeps_state_after_set_status：用事件控制运行时长，
+        # 不靠 time.sleep 抢时间窗（那条在忙的机器上会偶发失败）。
+        release = threading.Event()
+        runner.submit("下载 1 个文件", lambda: release.wait(5.0))
         assert pump_until(app, lambda: "后台有任务在执行" in win.hint.text()), (
             "任务在跑时必须显示，实际：" + repr(win.hint.text())
         )
 
         # 任务结束：不需要任何人调 set_status，提示应自行消失
+        release.set()
         assert pump_until(app, lambda: not runner.busy, timeout=5.0)
         assert pump_until(app, lambda: "后台有任务在执行" not in win.hint.text()), (
             "任务结束后提示仍在，界面在撒谎：" + win.hint.text()
@@ -239,12 +244,20 @@ class TestHintTracksRunnerState:
         win = MainWindow(tray)
         tray.window = win
 
-        runner.submit("x", lambda: time.sleep(0.6))
+        # 用事件让任务**可控地**保持运行，而不是靠 time.sleep(0.6) 抢时间窗。
+        # 原来那条在机器忙时任务会先结束，于是「后台有任务在执行」根本来不及出现——
+        # 实测偶发失败过一次（2026-12-14 全量跑）。测的是「提示跟随状态」，
+        # 不是「0.6 秒够不够用」。
+        release = threading.Event()
+        runner.submit("x", lambda: release.wait(5.0))
+        assert pump_until(app, lambda: runner.busy), "任务应已进入运行态"
+
         tray.set_status("正在下载 1 个文件")
         assert pump_until(app, lambda: "后台有任务在执行" in win.hint.text()), (
             "set_status 之后仍应带上后台状态，实际：" + repr(win.hint.text())
         )
 
+        release.set()
         assert pump_until(app, lambda: not runner.busy, timeout=5.0)
         assert pump_until(app, lambda: "后台有任务在执行" not in win.hint.text())
         runner.shutdown()
