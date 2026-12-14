@@ -1,0 +1,94 @@
+"""安卓 APK 的 Python 源码必须真的在包里。
+
+为什么要有这条（真实踩过）：
+    `chaquopy.sourceSets.getByName("main").setSrcDirs(listOf("../src"))` 看起来天经地义，
+    但 Chaquopy 把相对路径解析成「相对 app 模块目录」（android/app），
+    于是 ../src 指到 android/src —— 不存在的目录。
+
+    后果极其隐蔽：
+      - Gradle 输出 BUILD SUCCESSFUL；
+      - APK 正常产出、能安装、能打开；
+      - 只有用户点「解析」时才会报 import 不到 dlhelper。
+    也就是说，这是「构建绿、装上也绿、一点就废」的那一类坑。
+
+所以这里不检查「构建是否成功」，而是检查「源码是否被打进 app.imy」。
+"""
+
+from __future__ import annotations
+
+import zipfile
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+GRADLE = REPO / "android" / "app" / "build.gradle.kts"
+#: 交付用的 APK，以及构建目录里的原始产物。
+#:
+#: 只认构建目录会误报「没构建过」——那个目录会被 clean 清掉，而交付物
+#: 还在 dist-android/ 里躺着。所以两个位置都看，谁在就查谁。
+APK_CANDIDATES = (
+    REPO / "dist-android" / "DLHelper-0.1.0-arm64.apk",
+    REPO / "android" / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk",
+)
+
+
+def _apk() -> Path:
+    for candidate in APK_CANDIDATES:
+        if candidate.exists():
+            return candidate
+    pytest.skip("还没有可检查的 APK（先跑 android/build_apk.ps1）")
+
+#: 安卓端必须能 import 到的模块（没有这些，界面点「解析」必然失败）。
+REQUIRED_MODULES = (
+    "dlhelper/mobile.pyc",
+    "dlhelper/extract.pyc",
+    "dlhelper/quark.pyc",
+    "dlhelper/baidu.pyc",
+    # UC / 蓝奏云的实现住在 adapters/netdisk 里（不是顶层 uc.py）
+    "dlhelper/adapters/netdisk/uc.pyc",
+    "dlhelper/adapters/netdisk/lanzou.pyc",
+    "dlhelper/adapters/netdisk/panshare.pyc",
+)
+
+
+def test_manifest_declares_py_application():
+    """Chaquopy 的运行时入口。
+
+    漏了这条不会让构建失败，APK 也照装照开——但 Python.getInstance()
+    会在运行时抛「Python is not started」，也就是「界面能出来，一点就废」。
+    所以拿清单文本当断言对象，而不是等真机才发现。
+    """
+    manifest = REPO / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
+    text = manifest.read_text(encoding="utf-8")
+    assert "com.chaquo.python.android.PyApplication" in text, (
+        "AndroidManifest 必须声明 android:name=\"com.chaquo.python.android.PyApplication\"，"
+        "否则 Python 运行时不会初始化"
+    )
+
+
+def test_gradle_does_not_use_relative_python_srcdir():
+    """相对路径这条必须被挡住：它只在「正好有一个 android/src」时才碰巧能用。"""
+    text = GRADLE.read_text(encoding="utf-8")
+    assert "setSrcDirs" in text, "chaquopy.sourceSets 里必须显式设置 Python 源码目录"
+    assert '"../src"' not in text, (
+        "Python 源码目录不能用相对路径 ../src：Chaquopy 相对 app 模块解析，",
+        "会指到不存在的 android/src，导致 app.imy 是空 zip 却构建成功"
+    )
+
+
+def test_apk_contains_python_sources():
+    apk_path = _apk()
+    with zipfile.ZipFile(apk_path) as apk:
+        raw = apk.read("assets/chaquopy/app.imy")
+    # 空 zip 的固定结尾：PK\x05\x06 + 18 个零字节。只有 22 字节就说明一个文件都没收进去。
+    assert len(raw) > 1024, "app.imy 太小，Python 源码没有被打包进去"
+    tmp = apk_path.parent / "_app_imy_check.zip"
+    tmp.write_bytes(raw)
+    try:
+        with zipfile.ZipFile(tmp) as imy:
+            names = set(imy.namelist())
+    finally:
+        tmp.unlink(missing_ok=True)
+    missing = [m for m in REQUIRED_MODULES if m not in names]
+    assert not missing, f"APK 里缺少这些模块：{missing}"

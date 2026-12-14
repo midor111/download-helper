@@ -46,3 +46,14 @@ Thumbs.db
 
 # 脚本调试留下的备份，不要入库
 *.bak
+
+# 安卓构建：SDK/Gradle 是工具链，构建产物可复现，都不入库
+android-sdk/
+android/.gradle/
+android/app/build/
+android/local.properties
+build/android-sdk-dl/
+build/gradle/
+build/apk-check/
+build/final-app.imy
+dist-android/

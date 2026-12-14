@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!--
+        usesCleartextTraffic：桥接是 ws://（明文 WebSocket），而 Android 9+ 起
+        默认禁止明文流量。不开这一项，连接会在握手前就被系统掐断，
+        表现为「连不上 Ghost Downloader」——而真正的原因在系统层。
+        风险与收益：GD 只在本机/局域网，直链与令牌不出这个范围，
+        且在界面上明确告知。若将来支持局域网地址，再把范围收到域名级 network-security-config。
+    -->
+    <application
+        android:name="com.chaquo.python.android.PyApplication"
+        android:usesCleartextTraffic="true"
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.DownloadHelperMobile">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

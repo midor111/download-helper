@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 明亮扁平：浅彩底 + 白卡片 + 细彩边 -->
+    <color name="page_bg">#F3F6FC</color>
+    <color name="card_border">#DCE4F5</color>
+    <color name="ink">#1B2333</color>
+    <color name="muted">#6B7690</color>
+    <color name="accent">#2F6BFF</color>
+    <color name="ok">#1A8F5E</color>
+    <color name="warn">#B4690E</color>
+    <color name="danger">#C42B1C</color>
+</resources>

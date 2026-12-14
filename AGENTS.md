@@ -3,8 +3,10 @@
 六个网盘（夸克 / 百度 / UC / 蓝奏云 / 蓝奏云优享 / 小飞机盘）分享链接
 → Ghost Downloader 下载任务。托盘常驻 + 命令行两套入口。
 
-交差前：`uv run pytest tests -q`（应输出 **422 passed**）。
+交差前：`uv run pytest tests -q`（当前 **462 passed, 4 skipped**）。
 判据用 passed/failed 计数，**不要用进程退出码**（Qt 在 Windows 上不可靠）。
+条目数会随新增测试增长，这里只写「有没有 failed」；数字对不上时以实际输出为准，
+顺手把这一行改对——它漂移过一次（写 422，实际 429）。
 
 ## 规则表
 
@@ -32,7 +34,10 @@
 | 新网盘链接只能被一个网盘认领 | `test_netdisks.py::test_ilanzou_link_not_claimed_twice` |
 | 新网盘 Provider 必须实现端口全部成员 | `test_provider_ports.py` |
 | CLI 必须把新网盘链接交给对应客户端（不是夸克） | `test_cli_routing.py` |
-| 单文件不超过 20KB | `.git/hooks/pre-commit` |
+| 单文件不超过 20KB | `.git/hooks/pre-commit` + `test_android_project_rules.py`（安卓源）|
+| 安卓桥接报文与 GD 协议一致 | `test_android_bridge_protocol.py` + `test_android_kotlin_parity.py` |
+| APK 里必须真有 Python 源码 | `test_android_packaging.py`（查 `app.imy` 内容，不看构建日志）|
+| 桥接需要明文流量（Android 9+ 默认禁止）| `test_android_project_rules.py::test_manifest_allows_cleartext_for_websocket_bridge` |
 
 ## 这个项目特有的坑
 
@@ -134,3 +139,5 @@ core ← ports ← app ← adapters / ui / cli / infra
   `images/` 截图
 - `assets/icon.ico`（16~256 各档）与 `assets/tessdata/`（OCR 语言包）。
   改图标跑 `tools/make_icon.py`，不要手改 png。
+- `android/` 手机版（Kotlin + Chaquopy）。它**直接挂载 `src/`**，不复制解析层；
+  状态与未验证项见 `docs/android-status.md`，自查记录见 `docs/android-selfcheck.md`。

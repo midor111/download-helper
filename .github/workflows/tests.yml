@@ -44,3 +44,33 @@ jobs:
           }
           Write-Output "::error::测试失败"
           exit 1
+  # 安卓侧只做「不需要 SDK 的检查」：协议报文、Kotlin 与协议的字段一致性、
+  # 清单硬约束、单文件 20KB 限制。
+  # 刻意不在 CI 里装 Android SDK 并完整 assembleDebug：那要拉几百 MB，
+  # 而真正会阻碍发布的编译错误，本地构建时一定会先暴露。
+  android-checks:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: 安装依赖
+        run: uv sync --dev
+
+      - name: 安卓工程检查
+        shell: pwsh
+        run: |
+          # 与 tests.yml 其余部分同一判据：解析 pytest 输出，不依赖退出码。
+          $output = uv run --no-sync pytest tests/test_android_bridge_protocol.py tests/test_android_kotlin_parity.py tests/test_android_project_rules.py tests/test_android_mobile_bridge.py -q 2>&1 | Out-String
+          Write-Output $output
+          if ($output -match '\d+ passed') {
+            Write-Output "::notice::安卓检查通过"
+            exit 0
+          }
+          Write-Output "::error::安卓检查失败"
+          exit 1
