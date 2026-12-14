@@ -62,31 +62,6 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- 界面
 
-    internal fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-
-    private fun card(): LinearLayout {
-        val box = LinearLayout(this)
-        box.orientation = LinearLayout.VERTICAL
-        box.background = GradientDrawable().apply {
-            setColor(Color.WHITE)
-            cornerRadius = dp(16).toFloat()
-            setStroke(dp(1), ContextCompat.getColor(this@MainActivity, R.color.card_border))
-        }
-        val pad = dp(16)
-        box.setPadding(pad, pad, pad, pad)
-        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        lp.bottomMargin = dp(12)
-        box.layoutParams = lp
-        return box
-    }
-
-    private fun label(text: String): TextView = TextView(this).apply {
-        this.text = text
-        setTextColor(ContextCompat.getColor(this@MainActivity, R.color.ink))
-        textSize = 16f
-        setPadding(0, 0, 0, dp(8))
-    }
-
     private fun buildUi(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -133,17 +108,31 @@ class MainActivity : AppCompatActivity() {
         }
         inputCard.addView(pwdInput)
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        btnRow.addView(secondaryButton("粘贴") { pasteFromClipboard() })
-        btnRow.addView(secondaryButton("GD 设置") {
-            showBridgeSettings {
-                status(
-                    if (BridgePrefs.isPaired(this)) "桥接已配置，直链会连 Ghost Downloader 推送" else "已保存（未填令牌，仍走系统分享）",
-                    if (BridgePrefs.isPaired(this)) Tone.OK else Tone.WARN,
-                )
-            }
-        })
+
+        /** 横向排里按权重平分：权重由父容器下发给子控件，而不是写在按钮自己身上。 */
+        fun addWeighted(button: Button, weight: Float) {
+            btnRow.addView(
+                button,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight),
+            )
+        }
+
+        addWeighted(secondaryButton("粘贴") { pasteFromClipboard() }, 0.8f)
+        addWeighted(
+            secondaryButton("GD 设置") {
+                showBridgeSettings {
+                    val paired = BridgePrefs.isPaired(this)
+                    status(
+                        if (paired) "桥接已配置，直链会连 Ghost Downloader 推送"
+                        else "已保存（未填令牌，仍走系统分享）",
+                        if (paired) Tone.OK else Tone.WARN,
+                    )
+                }
+            },
+            0.8f,
+        )
         actionButton = primaryButton("解析") { startParse() }
-        btnRow.addView(actionButton)
+        addWeighted(actionButton, 1.6f)
         inputCard.addView(btnRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(12) })
@@ -171,37 +160,6 @@ class MainActivity : AppCompatActivity() {
 
         return root
     }
-
-    internal fun fill(color: Int, radius: Float): GradientDrawable = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = radius
-    }
-
-    private fun primaryButton(text: String, onClick: () -> Unit): Button =
-        Button(this).apply {
-            this.text = text
-            isAllCaps = false
-            textSize = 15f
-            setTextColor(Color.WHITE)
-            background = fill(ContextCompat.getColor(this@MainActivity, R.color.accent), dp(10).toFloat())
-            setOnClickListener { onClick() }
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-    private fun secondaryButton(text: String, onClick: () -> Unit): Button =
-        Button(this).apply {
-            this.text = text
-            isAllCaps = false
-            textSize = 15f
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent))
-            background = fill(Color.WHITE, dp(10).toFloat()).apply {
-                setStroke(dp(1), ContextCompat.getColor(this@MainActivity, R.color.accent))
-            }
-            setOnClickListener { onClick() }
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.5f)
-        }
-
-    // ---------------------------------------------------------------- 动作
 
     private fun pasteFromClipboard() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -295,20 +253,36 @@ class MainActivity : AppCompatActivity() {
         // 全选/清空：分享常常几十个文件，逐个点是劝退级体验。
         if (rows.size > 1) {
             val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            bar.addView(secondaryButton("全选") {
-                selected.clear()
-                rows.forEach { (f, cb) ->
-                    cb.isChecked = true
-                    selected[f.optString("fid")] = f
-                }
-            })
-            bar.addView(secondaryButton("清空") {
-                rows.forEach { (_, cb) -> cb.isChecked = false }
-                selected.clear()
-            })
+            val half = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            bar.addView(
+                secondaryButton("全选") {
+                    selected.clear()
+                    rows.forEach { (f, cb) ->
+                        cb.isChecked = true
+                        selected[f.optString("fid")] = f
+                    }
+                },
+                half,
+            )
+            bar.addView(
+                secondaryButton("清空") {
+                    rows.forEach { (_, cb) -> cb.isChecked = false }
+                    selected.clear()
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+            )
             fileList.addView(bar)
         }
-        fileList.addView(sendButton())
+
+        // 发送按钮要明显区别于上面的操作：单独一段间距，且整行宽。
+        val send = sendButton()
+        fileList.addView(
+            send,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(12) },
+        )
     }
 
 

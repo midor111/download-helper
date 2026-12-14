@@ -15,13 +15,78 @@ permissions:
   contents: write        # 创建 release 需要
 
 jobs:
+  # 安卓 APK 与 Windows 便携版放在**同一个** Release 里。
+  # 拆成两个 release 的话，用户点进 v0.7.0 只看到 exe，点进 v0.7.0-android 只看到 apk，
+  # 还得自己判断哪个是完整的——发布物应该一次拿全。
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 安装 Python 3.12（Chaquopy 跨语言编译需要）
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 准备 Android SDK
+        run: |
+          # 不用 android-actions/setup-android：它内部会 sdkmanager "tools"，
+          # 而新版 SDK 仓库已移除该包，整个 action 直接失败。
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" || true
+          test -d "$SDK_ROOT/platforms/android-35" || (echo "缺 platforms;android-35"; exit 1)
+          test -x "$SDK_ROOT/build-tools/35.0.0/aapt2" || (echo "缺 build-tools 35.0.0"; exit 1)
+
+      - name: 安装 Gradle 8.13
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: 构建 debug APK
+        run: |
+          # Chaquopy 要真实的 Python 3.12 可执行文件；runner 上的路径每次不同，
+          # 必须问出来，不能硬编码（实测报 does not exist）。
+          PY="$(python3.12 -c 'import sys; print(sys.executable)')"
+          echo "buildPython = $PY"
+          export CHAQUOPY_BUILD_PYTHON="$PY"
+          cd android
+          gradle --no-daemon assembleDebug
+
+      - name: 校验并整理 APK
+        run: |
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          "$SDK_ROOT/build-tools/35.0.0/apksigner" verify "$APK"
+          "$SDK_ROOT/build-tools/35.0.0/aapt2" dump badging "$APK" | head -2
+          mkdir -p out
+          cp "$APK" out/DLHelper-android-arm64-debug.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: out/DLHelper-android-arm64-debug.apk
+
   build:
     runs-on: windows-latest
+    needs: build-apk   # 等 APK 构建完，才能放进同一个 Release
 
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # 拿全历史，release notes 里好比对上一个 tag
+
+      # 把 APK 产物取回本地 out/，与两个 zip 一起发布
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: out
 
       - name: 安装 uv
         uses: astral-sh/setup-uv@v5
@@ -175,7 +240,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: out/*.zip
+          # 同一个 Release 里既有 APK 也有 Windows 便携版，用户一次拿全。
+          files: |
+            out/*.zip
+            out/*.apk
           name: "v${{ env.VERSION }}"
           generate_release_notes: false
           draft: false
@@ -183,15 +251,34 @@ jobs:
           body: |
             ## 下载哪个
 
-            | 文件 | 形态 | 用途 |
+            | 文件 | 平台 | 用途 |
             |---|---|---|
-            | `DownloadHelper-${{ env.VERSION }}-win64.zip` | 托盘常驻，无黑窗 | **日常使用**，解压后双击 exe |
-            | `dl-helper-${{ env.VERSION }}-win64.zip` | 命令行 | 脚本、批处理、CI |
+            | `DLHelper-android-arm64-debug.apk` | 安卓 arm64 / 8.0+ | 手机上解析分享链接，推给 GD 安卓版下载 |
+            | `DownloadHelper-${{ env.VERSION }}-win64.zip` | Windows | **桌面日常使用**，托盘常驻，解压后双击 exe |
+            | `dl-helper-${{ env.VERSION }}-win64.zip` | Windows | 命令行，给脚本 / 批处理用 |
 
-            两个都是 PyInstaller 目录模式（exe + `_internal/`），
+            ### 安卓
+
+            只支持 **arm64** 设备（Chaquopy 3.12 只出 64 位），Android 8.0+。
+            这是 **debug 签名**，安装时系统会提示「未知来源」，属正常。
+
+            首次打开会显示「Python 3.12 就绪，已注册 6 个网盘」——这句是现场
+            执行 Python 得出的，不是写死的文案。
+
+            推送下载有两种接法：
+            - **桥接**（推荐）：在 GD 里「设置 → 浏览器扩展」复制配对令牌，
+              填进本应用的「GD 设置」。桥接能带请求头，百度直链也能下。
+            - **系统分享**：没配令牌时退回这条路，只能传裸链接，百度会 403。
+
+            ### Windows
+
+            两个 zip 都是 PyInstaller 目录模式（exe + `_internal/`），
             必须整个文件夹一起解压，只拿 exe 跑不起来。
 
             需要先装 [Ghost Downloader](https://github.com/XiaoYouChR/Ghost-Downloader-3)，
             程序会自动探测 `ghd.exe`，也可用环境变量 `DLHELPER_GHD` 指定路径。
+
+            手机版仍未在真机上完整验证过（能构建、能验签、包内容已核对，
+            但端到端下载未确认），详见 `docs/android-status.md`。
 
             完整改动见 [CHANGELOG](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)。
