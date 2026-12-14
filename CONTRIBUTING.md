@@ -14,7 +14,7 @@ uv pip install pytest
 
 ```powershell
 uv pip install pyside6-essentials        # 图形界面
-uv pip install rapidocr-onnxruntime      # 图片识别
+uv pip install zxing-cpp tesserocr qrcode Pillow  # 图片识别（二维码 + OCR 兜底）
 uv pip install pyinstaller               # 打包
 ```
 
@@ -49,7 +49,7 @@ uv run pytest tests/test_picker.py -q
 
 ## 几个容易踩的坑
 
-统一记在 [`AGENTS.md` 的「这个项目特有的坑」](AGENTS.md#这个项目特有的坑)，
+统一记在 [`AGENTS.md`](AGENTS.md) 与 `docs/` 下对应文档，
 只维护那一份。其中多数已被测试拦住，改动前先跑一遍测试更省事。
 
 ## 提交约定

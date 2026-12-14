@@ -1,7 +1,7 @@
 # 架构
 
 > 接口行为的实测依据见 `docs/decisions-quark.md` 与 `docs/decisions-baidu.md`（F 编号）。
-> 打包与重构决策见 `docs/decisions-packaging-refactor.md`。
+> 打包决策见 `docs/packaging.md` 与 `docs/decisions-packaging.md`。
 > 本文只讲结构：谁负责什么、为什么这么切。
 
 ## 分层（2026-12-11 重构）
@@ -17,9 +17,9 @@ core ← ports ← app ← adapters / ui / cli / infra
 | core | `core/` | 纯数据与异常（`RemoteFile` / `QuarkError`）| **无** |
 | ports | `ports/` | 协议定义（`Provider` / `DownloaderPort`）| core |
 | app | `app/` | 用例编排（`parse_share` / `download_files`）| core, ports |
-| adapters | `adapters/netdisk/` | 端口实现（夸克 / 百度）| core, ports |
+| adapters | `adapters/netdisk/` | 端口实现（六个网盘）| core, ports |
 | ui | `ui/` | Qt 控件 | core, ports, infra |
-| cli | `cli.py` | 命令行入口 | 全部 |
+| cli | `cli.py` / `mobile.py` | 命令行入口；安卓端 Python 入口 | 全部 |
 
 **规则由 `tests/test_layering.py` 强制**（AST 解析所有相对 import），
 不是写在文档里靠自觉。任何「内层 import 外层」都会让测试失败。
@@ -74,7 +74,7 @@ core ← ports ← app ← adapters / ui / cli / infra
 ```
 tray.py      托盘图标 / 剪贴板监听 / 拖图 / 菜单
    |  ShareRef(key, pwd)
-extract.py   正则抠链接与提取码；图片走 OCR 后再走同一条正则
+extract.py   正则抠链接与提取码；图片先解二维码、OCR 兜底，再走同一条正则
    |
 quark.py     token → detail(递归+翻页) → 文件树
    |         preview(每个 fid) → dl-c 公开直链
@@ -110,7 +110,7 @@ downloader.py Ledger 去重 → 提交 → 轮询 → 重试 → 汇总
 | `downloader.py` | 调度 | ghd 不去重，靠 `Ledger` 以 `share_key:fid` 为键；
 | | | 排队超 `ttl×0.7` 视为直链将失效，移除残任务重新解析重推（F16） |
 | `extract.py` | 输入解析 | 只认 `pan.quark.cn/s/<key>`；提取码三级查找窗口；4 位数字必须保留 |
-| `ocr.py` | 图片识别 | RapidOCR 延迟加载（首次约 4 秒），没装依赖时明确报错 |
+| `ocr.py` / `qr.py` | 图片识别 | 先 `qr.py`（zxing-cpp）解二维码，OCR（tesserocr）只做兜底；两者都延迟加载、调用加锁，没装依赖时明确报错 |
 | `tray.py` | 托盘常驻 | 剪贴板 900ms 轮询；同链接 30 秒去重；全程零模态对话框 |
 | `main_window.py` | 主窗口 | 双击即见；关闭收进托盘不退出 |
 | `theme.py` / `file_row.py` | 视觉 | 对齐 Ghost Downloader，样式只在这两处 |
