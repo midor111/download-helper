@@ -29,7 +29,7 @@ GRADLE = REPO / "android" / "app" / "build.gradle.kts"
 #: 只认构建目录会误报「没构建过」——那个目录会被 clean 清掉，而交付物
 #: 还在 dist-android/ 里躺着。所以两个位置都看，谁在就查谁。
 APK_CANDIDATES = (
-    REPO / "dist-android" / "DLHelper-0.1.0-arm64.apk",
+    REPO / "dist-android" / "DLHelper-0.8.0-arm64.apk",
     REPO / "android" / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk",
 )
 
@@ -96,7 +96,7 @@ def test_apk_contains_python_sources():
 
 def test_dist_apk_is_synced_with_build_output():
     """两处 APK 必须是同一份：README 指向 dist-android，曾经它停在旧包导致用户装到旧界面。"""
-    dist = REPO / "dist-android" / "DLHelper-0.1.0-arm64.apk"
+    dist = REPO / "dist-android" / "DLHelper-0.8.0-arm64.apk"
     built = REPO / "android" / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
     if not dist.exists() or not built.exists():
         pytest.skip("还没有同时可检查的两处 APK（先跑 android/build_apk.ps1）")
@@ -107,7 +107,7 @@ def test_dist_apk_is_synced_with_build_output():
 
 def test_shipped_apk_contains_new_feature_classes():
     """分发包里必须真有这次新增的类（不是旧包），并且构建脚本负责同步。"""
-    apk = REPO / "dist-android" / "DLHelper-0.1.0-arm64.apk"
+    apk = REPO / "dist-android" / "DLHelper-0.8.0-arm64.apk"
     if not apk.exists():
         pytest.skip("还没有分发包（先跑 android/build_apk.ps1）")
     with zipfile.ZipFile(apk) as z:

@@ -46,6 +46,8 @@ class HomePage(private val a: MainActivity) {
 
     // —— 最近解析 ——
     private val recentBox = LinearLayout(a)
+    private val recentHead = LinearLayout(a)
+    private var pendingDeleteUrl: String? = null
 
     init {
         buildTop()
@@ -214,11 +216,9 @@ class HomePage(private val a: MainActivity) {
             setPadding(a.dp(26), a.dp(26), a.dp(26), 0)
         }
         head.addView(a.textView("最近解析", 14.5f, Palette.INK, 700, 0.01f), LinearLayout.LayoutParams(0, WRAP, 1f))
-        val all = a.textView("全部", 13f, Palette.ACCENT, 600, 0.01f)
-        all.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_chevron_right, 0)
-        all.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(Palette.ACCENT)
-        all.compoundDrawablePadding = a.dp(3)
-        head.addView(all)
+        recentHead.orientation = LinearLayout.HORIZONTAL
+        recentHead.gravity = Gravity.CENTER_VERTICAL
+        head.addView(recentHead)
         root.addView(head)
 
         recentBox.orientation = LinearLayout.VERTICAL
@@ -226,23 +226,53 @@ class HomePage(private val a: MainActivity) {
         root.addView(recentBox)
     }
 
+    private var confirmClearRecent = false
+
+    private fun recentAction(label: String, color: Int, tagName: String?, size: Float = 13f, onClick: () -> Unit): TextView =
+        a.textView(label, size, color, 600, 0.01f).apply {
+            setPadding(a.dp(10), a.dp(8), a.dp(4), a.dp(8))
+            isClickable = true
+            background = a.ripple(null, 10)
+            contentDescription = label
+            if (tagName != null) tag = tagName
+            setOnClickListener { onClick() }
+        }
+
     /** 重建最近解析列表；空列表时给一句引导而不是留白。 */
     fun renderRecent(items: List<RecentItem>) {
         recentBox.removeAllViews()
+        recentHead.removeAllViews()
+        if (items.none { it.url == pendingDeleteUrl }) pendingDeleteUrl = null
         if (items.isEmpty()) {
+            confirmClearRecent = false
             recentBox.addView(a.textView("解析过的分享会留在这里，方便回头再下。", 13.5f, Palette.INK3, 400).apply {
                 setPadding(a.dp(16), a.dp(14), a.dp(16), a.dp(14))
             })
             return
         }
+        if (confirmClearRecent) {
+            recentHead.addView(recentAction("取消", Palette.INK2, null) { confirmClearRecent = false; renderRecent(items) })
+            recentHead.addView(recentAction("确认清空", Palette.ERR, "confirmClearRecent") {
+                confirmClearRecent = false
+                a.clearRecentHistory()
+            }.apply { (layoutParams as LinearLayout.LayoutParams).marginStart = a.dp(8) })
+            recentBox.addView(a.textView("清空后本机不再保留最近解析，不影响网盘里的文件。", 13f, Palette.INK2, 400).apply {
+                setPadding(a.dp(14), a.dp(8), a.dp(14), a.dp(8))
+            })
+        } else if (pendingDeleteUrl == null) {
+            recentHead.addView(recentAction("清空", Palette.ACCENT, "clearRecent") {
+                pendingDeleteUrl = null; confirmClearRecent = true; renderRecent(items)
+            })
+        }
         items.forEach { item ->
+            val confirming = pendingDeleteUrl == item.url
             val row = LinearLayout(a).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(a.dp(14), a.dp(13), a.dp(14), a.dp(13))
+                setPadding(a.dp(14), a.dp(13), a.dp(8), a.dp(13))
                 isClickable = true
                 background = a.ripple(null, 16)
-                setOnClickListener { a.openRecent(item) }
+                setOnClickListener { if (pendingDeleteUrl == null && !confirmClearRecent) a.openRecent(item) }
             }
             val (ch, top, bottom) = netdiskMark(item.netdisk)
             val mark = TextView(a).apply {
@@ -272,10 +302,24 @@ class HomePage(private val a: MainActivity) {
                 layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = a.dp(4) }
             })
             row.addView(col)
-            row.addView(a.icon(R.drawable.ic_chevron_right, 17, 0xFFAFB8C6.toInt()))
+            if (confirmClearRecent) {
+                // 清空确认期间隐藏单条删除，避免两种确认同时出现。
+            } else if (confirming) {
+                row.addView(recentAction("取消", Palette.INK2, null, 12.5f) {
+                    pendingDeleteUrl = null; renderRecent(items)
+                })
+                row.addView(recentAction("确认删除", Palette.ERR, "confirmDeleteRecent", 12.5f) {
+                    pendingDeleteUrl = null; a.deleteRecentRecord(item)
+                })
+            } else {
+                row.addView(recentAction("删除", Palette.INK3, "deleteRecent", 12.5f) {
+                    pendingDeleteUrl = item.url; confirmClearRecent = false; renderRecent(items)
+                })
+            }
             recentBox.addView(row)
         }
     }
+
 
     // —— 状态条（Snackbar）——
 

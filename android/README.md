@@ -17,7 +17,7 @@
 ## 装到手机上
 
 ```
-dist-android/DLHelper-0.1.0-arm64.apk   # 直接装这个；它与 android/app/build/outputs/apk/debug/app-debug.apk 是同一份
+dist-android/DLHelper-0.8.0-arm64.apk   # 直接装这个；它与 android/app/build/outputs/apk/debug/app-debug.apk 是同一份
 ```
 
 > 注意：构建脚本 (`android/build_apk.ps1`) 每次都会把新包同步到 `dist-android/`，
@@ -25,7 +25,7 @@ dist-android/DLHelper-0.1.0-arm64.apk   # 直接装这个；它与 android/app/b
 > 2026-12-14 曾因为只有 build 目录在更新、分发包停在旧版，真机装到的还是旧界面。
 
 - 只支持 **arm64** 设备（Chaquopy 3.12 只出 64 位），最低 **Android 8.0**（minSdk 26）
-- 这是 **debug 签名**，装的时候系统会提示「未知来源」，属正常
+- 本地 `build_apk.ps1` 产物是 **debug 签名**；正式发布工作流使用固定签名密钥，更新才可覆盖安装
 - 首次打开会显示 `Python 3.12 就绪，已注册 6 个网盘`——这句是现场执行 Python 得出的，
   不是写死的文案；如果显示别的，说明 Python 运行时没起来
 
@@ -42,6 +42,7 @@ dist-android/DLHelper-0.1.0-arm64.apk   # 直接装这个；它与 android/app/b
   大文件（约 50MB 以上）登录后才能转存取链。
 - **扫码**：CameraX + ZXing core，纯离线、不依赖 GMS；只申请相机权限，相册走系统选择器不需要存储权限。
 - **剪贴板监听**：设置 → 自动处理 → 监听剪贴板；事件驱动不轮询，仅在本应用前台时生效。
+- **删除记录**：首页「最近解析」每条右侧有「删除」，标题右侧「清空」；队列页每条有「删除」、标题旁有「清空」。删除/清空都为行内二次确认（非模态）；只清本机记录，**不会取消 GD 中已提交的下载**，也不影响另一种记录。
 
 ## 与 Ghost Downloader 的两种接法
 
@@ -68,6 +69,29 @@ UA/Cookie 一起交给 GD。百度网盘的直链不带这些头会直接 403—
 这种情况下 URL 是裸的，**带不了请求头**：夸克/UC/蓝奏云/优享/小飞机盘没问题，
 百度直链会 403。界面上会如实说明，不会假装成功。
 
+## 设置 → 软件更新
+
+- 点「检查更新」查询本仓库 GitHub 正式发布（`releases/latest`），版本比较用递增的 `versionCode`。
+- 有新版本时点「下载更新」：只允许 `github.com` 本仓库 release 下载地址及其可信 GitHub 资源重定向；限制大小；边下边算 SHA-256，校验失败/截断会删除临时文件，校验成功才放入应用私有缓存。
+- 点「安装更新」交 Android 系统安装器确认（首次需要「安装未知应用」授权）。安装前还会核对包名、版本号和签名与当前应用一致；不一致会明确提示，不会假装成功。
+- 仅支持系统安装确认，不静默安装；不申请存储权限。
+
+### 正式发布需要配置的签名 Secrets
+
+应用内更新只有在**连续版本使用同一签名**时才能覆盖安装。仓库管理员需要生成一次发布密钥并配置到 GitHub Secrets：
+
+| Secret | 内容 |
+|---|---|
+| `DLHELPER_ANDROID_KEYSTORE_BASE64` | PKCS12/JKS 密钥库的 base64（`[Convert]::ToBase64String([IO.File]::ReadAllBytes('release.jks'))`）|
+| `DLHELPER_ANDROID_KEYSTORE_PASSWORD` | 密钥库口令 |
+| `DLHELPER_ANDROID_KEY_ALIAS` | 密钥别名 |
+| `DLHELPER_ANDROID_KEY_PASSWORD` | 密钥口令 |
+
+缺少任意一项时 `release.yml` 会失败，不会悄悄退回不同的 debug 证书让所有用户升级失败。
+旧版发布使用的是每次 CI 生成的 debug 签名：**从旧版切到第一个固定签名正式版时，可能需要先卸载旧版再装一次**（会清本机记录）；此后的新版本可在应用内覆盖安装。
+
+`tools/release/android_version.py` 是版本号单一来源；正式发布前递增版本并打对应 tag，工作流会按 `tools/release/android_manifest.py` 从最终 APK 生成并回验 `android-update.json`，与 APK 一起发布。
+
 ## 构建
 
 ```powershell
@@ -76,6 +100,12 @@ pwsh -File android/build_apk.ps1
 
 依赖：JDK 17、Android SDK（`android-sdk/`）、Gradle 8.13（`build/gradle/`）。
 Python 3.12 用于 Chaquopy 的跨语言编译与 pip 安装。
+
+离线行为测试（需要本机 Gradle 缓存里的 Kotlin 编译器与 JUnit；不把第三方 jar 入库）：
+
+```powershell
+pwsh -NoProfile -File android/jvm_test.ps1   # 27 tests
+```
 
 ## 一个必须记住的坑
 

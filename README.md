@@ -59,7 +59,7 @@ PyInstaller 的**目录模式**：exe 只有 7.7 MB，真正的运行库在旁�
 
 | 项 | 值 |
 |---|---|
-| 产物 | `dist-android/DLHelper-0.1.0-arm64.apk`（约 32 MB，debug 签名；每次构建自动同步）|
+| 产物 | `dist-android/DLHelper-0.8.0-arm64.apk`（约 31 MB；每次构建自动同步）|
 | 架构 | 仅 arm64-v8a，Android 8.0+（minSdk 26）|
 | 分工 | 手机只做「解析 → 取直链」，**下载仍交给 Ghost Downloader 安卓版** |
 | 推送方式 | 优先走 GD 的浏览器桥接 WebSocket（能带请求头，百度直链也能下）；连不上则退回系统分享 |
@@ -69,8 +69,9 @@ PyInstaller 的**目录模式**：exe 只有 7.7 MB，真正的运行库在旁�
 
 构建：`pwsh -File android/build_apk.ps1`（构建完自动复制到 `dist-android/`，两处是同一份）。
 
-> 手机版**尚未在真机上验证**过：APK 能构建、能验签、包内容已逐项核对，
-> 但「装上去能不能启动」「GD 安卓端是否监听 14370」都还没确认。
+> 手机版已做过离线、JVM 与 APK 构建验证；本地构建沿用 debug 签名。
+> 本次新增的删除记录、应用内检查更新/下载/系统安装流程**尚未在真机上验证**；
+> 正式 Release 的稳定签名需要仓库配置 Secrets（见 [android/README.md](android/README.md)）。
 > 详见 [docs/android-status.md](docs/android-status.md)。
 
 ## 这个工具解决什么

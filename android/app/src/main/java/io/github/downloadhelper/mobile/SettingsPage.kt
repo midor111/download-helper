@@ -61,6 +61,7 @@ class SettingsPage(private val a: MainActivity) {
     private lateinit var baiduValue: TextView
     private lateinit var clipSwitch: androidx.appcompat.widget.SwitchCompat
     private var editing = false
+    private val updateCard = UpdateCard(a)
 
     // 编辑区控件
     private val editBox = LinearLayout(a)
@@ -88,7 +89,8 @@ class SettingsPage(private val a: MainActivity) {
         body.addView(buildBaiduCard())
         body.addView(buildAutoCard())
         body.addView(buildDownloadCard())
-        body.addView(a.textView("解析引擎已就绪  ·  支持 6 个网盘  ·  版本 0.2.0", 12.5f, Palette.INK3, 400, 0.01f).apply {
+        body.addView(updateCard.root)
+        body.addView(a.textView("解析引擎已就绪  ·  支持 6 个网盘  ·  版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", 12.5f, Palette.INK3, 400, 0.01f).apply {
             setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(8))
         })
         scroll.addView(body)
@@ -289,6 +291,12 @@ class SettingsPage(private val a: MainActivity) {
         addView(a.settingRow("取链失败时", "没令牌或 GD 没开时，改用系统分享"))
         addView(a.settingRow("保存位置", "下载由 GD 接管，目录跟着 GD 设置走"))
         addView(a.settingRow("回到首页下载", "去粘贴链接或推送文件", value = "去下载", valueColor = Palette.ACCENT, onClick = { a.showPage(MainActivity.PAGE_HOME) }))
+    }
+
+    /** 进入设置页或从系统安装授权页返回时调用，仅推进已下载包的授权状态。 */
+    fun onShown() {
+        refresh()
+        updateCard.onShown()
     }
 
     // ———————————————————— 状态刷新 ————————————————————

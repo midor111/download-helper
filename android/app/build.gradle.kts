@@ -4,25 +4,71 @@ plugins {
     id("com.chaquo.python")
 }
 
+fun envValue(name: String): String = System.getenv(name)?.trim().orEmpty()
+
+// 只有发布工作流提供密钥时才启用稳定签名；本地普通构建仍沿用既有 debug 签名。
+val releaseStorePath = envValue("DLHELPER_ANDROID_KEYSTORE")
+val releaseStorePassword = envValue("DLHELPER_ANDROID_KEYSTORE_PASSWORD")
+val releaseKeyAlias = envValue("DLHELPER_ANDROID_KEY_ALIAS")
+val releaseKeyPassword = envValue("DLHELPER_ANDROID_KEY_PASSWORD")
+val useReleaseSigning = releaseStorePath.isNotEmpty() && releaseStorePassword.isNotEmpty() && releaseKeyAlias.isNotEmpty() && releaseKeyPassword.isNotEmpty()
+
+// 单一事实源：tools/release/android_version.py 同时给 CI、Gradle 与测试提供版本码；
+// 环境变量仅用于发布流水线显式覆盖，且必须与规则文件一致，不能悄悄漂移。
+val versionRuleFile = rootProject.projectDir.parentFile.resolve("tools/release/android_version.py")
+val isWindowsHost = System.getProperty("os.name").orEmpty().lowercase().contains("win")
+val pythonForVersion = envValue("DLHELPER_PYTHON").ifEmpty { if (isWindowsHost) "python" else "python3" }
+val plannedVersion = providers.exec {
+    commandLine(pythonForVersion, versionRuleFile.absolutePath)
+}.standardOutput.asText.get().trim()
+fun parsePlanned(key: String): String = Regex("(?:^|\\s)" + key + "=([^\\s]+)").find(plannedVersion)?.groupValues?.get(1)
+    ?: error("无法从 android_version.py 读取 $key：$plannedVersion")
+val ruleVersionCode = parsePlanned("versionCode")
+val ruleVersionName = parsePlanned("versionName")
+val envVersionCode = envValue("DLHELPER_ANDROID_VERSION_CODE")
+val envVersionName = envValue("DLHELPER_ANDROID_VERSION_NAME")
+if (envVersionCode.isNotEmpty() && envVersionCode != ruleVersionCode) {
+    error("DLHELPER_ANDROID_VERSION_CODE=$envVersionCode 与版本规则 $ruleVersionCode 不一致")
+}
+if (envVersionName.isNotEmpty() && envVersionName != ruleVersionName) {
+    error("DLHELPER_ANDROID_VERSION_NAME=$envVersionName 与版本规则 $ruleVersionName 不一致")
+}
+val packagedVersionCode = ruleVersionCode.toInt()
+val packagedVersionName = ruleVersionName
+
 android {
     namespace = "io.github.downloadhelper.mobile"
     compileSdk = 35
+    buildFeatures { buildConfig = true }
 
     defaultConfig {
         applicationId = "io.github.downloadhelper.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = packagedVersionCode
+        versionName = packagedVersionName
 
-        ndk {
-            abiFilters += listOf("arm64-v8a")
+        ndk { abiFilters += listOf("arm64-v8a") }
+    }
+
+    signingConfigs {
+        if (useReleaseSigning) {
+            create("releaseStable") {
+                storeFile = file(releaseStorePath)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
         }
     }
 
     buildTypes {
-        release {
+        getByName("debug") {
+            if (useReleaseSigning) signingConfig = signingConfigs.getByName("releaseStable")
+        }
+        getByName("release") {
             isMinifyEnabled = false
+            if (useReleaseSigning) signingConfig = signingConfigs.getByName("releaseStable")
         }
     }
 
@@ -34,7 +80,6 @@ android {
         jvmTarget = "17"
     }
 }
-
 chaquopy {
     defaultConfig {
         version = "3.12"

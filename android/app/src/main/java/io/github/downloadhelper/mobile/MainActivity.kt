@@ -14,10 +14,7 @@ import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * 主界面：收件台 / 队列 / 设置 + 文件选择、扫码、百度登录子页。
- * 分工：只做“分享链接 → 直链 → 推给 GD”，下载交给 GD。
- */
+/** 主界面：收件台 / 队列 / 设置 + 文件选择、扫码、百度登录子页；下载交给 GD。 */
 class MainActivity : AppCompatActivity() {
 
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -31,6 +28,7 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var scanPage: ScanPage
     internal lateinit var baiduLoginPage: BaiduLoginPage
     internal val baiduScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    internal val updateUi = UpdateUi()
 
     enum class GdState { CONNECTED, OFFLINE, UNCONFIGURED }
     var gdState: GdState = GdState.UNCONFIGURED
@@ -58,8 +56,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         container = FrameLayout(this).apply {
             setBackgroundColor(Palette.BG)
-            // 不用 fitsSystemWindows：那会让系统自己加一层 padding，再叠加监听器里的
-            // updatePadding 就变成双重留白。这里只走 WindowInsetsCompat 监听器一条路。
+            // 不用 fitsSystemWindows（会与 WindowInsetsCompat 的 updatePadding 双重留白）。
         }
         home = HomePage(this)
         picker = FilePickerPage(this)
@@ -104,7 +101,7 @@ class MainActivity : AppCompatActivity() {
         if (target != PAGE_SCAN) scanPage.release()
         val view: View = when (target) {
             PAGE_QUEUE -> { queuePage.render(LocalStore.queue(this)); queuePage.root }
-            PAGE_SETTINGS -> { settingsPage.refresh(); settingsPage.root }
+            PAGE_SETTINGS -> { settingsPage.onShown(); settingsPage.root }
             PAGE_BAIDU_LOGIN -> { baiduLoginPage.refresh(); baiduLoginPage.root }
             PAGE_SCAN -> scanPage.root
             PAGE_PICKER -> picker.root
@@ -422,6 +419,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         // 剪贴板只在前台监听（Android 10+ 限制后台读剪贴板；也避免离开后还挂事件）。
         syncClipWatcher()
+        settingsPage.onShown()
     }
 
     override fun onPause() {
@@ -432,6 +430,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         detachClipListener()
         try { scanPage.release() } catch (t: Throwable) { /* 尚未初始化 */ }
+        updateUi.cancel()
         baiduScope.cancel()
         scope.cancel()
         super.onDestroy()

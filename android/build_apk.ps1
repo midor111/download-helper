@@ -35,8 +35,13 @@ if (-not (Test-Path $Apk)) { throw "构建结束但没有产物：$Apk" }
 
 # 分发路径：README 指向的就是它。曾经它停在旧包，用户按文档装到的是旧界面
 # （2026-12-14 真机截图实锤：按钮还是旧样式）。构建完就同步，两处保持同一份。
+$Python = if ($env:DLHELPER_PYTHON) { $env:DLHELPER_PYTHON } elseif (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "python3" }
+$VersionInfo = & $Python (Join-Path $Repo "tools/release/android_version.py")
+if ($LASTEXITCODE -ne 0 -or -not $VersionInfo) { throw "无法读取安卓发布版本规则" }
+$VersionName = ([regex]::Match($VersionInfo, "versionName=([^\s]+)")).Groups[1].Value
+if (-not $VersionName) { throw "版本规则没有返回 versionName" }
 $DistDir = Join-Path $Repo "dist-android"
-$DistApk = Join-Path $DistDir "DLHelper-0.1.0-arm64.apk"
+$DistApk = Join-Path $DistDir "DLHelper-$VersionName-arm64.apk"
 if (-not (Test-Path $DistDir)) { New-Item -ItemType Directory -Path $DistDir | Out-Null }
 Copy-Item -LiteralPath $Apk -Destination $DistApk -Force
 

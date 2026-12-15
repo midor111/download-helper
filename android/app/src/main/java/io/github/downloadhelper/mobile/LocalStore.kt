@@ -2,142 +2,78 @@ package io.github.downloadhelper.mobile
 
 import android.content.Context
 import android.content.SharedPreferences
-import org.json.JSONArray
-import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** 一条“最近解析”记录（只存标题/网盘/文件数/时间，不存直链与凭证）。 */
-data class RecentItem(
-    val url: String,
-    val netdisk: String,
-    val label: String,
-    val title: String,
-    val fileCount: Int,
-    val at: Long,
-)
-
-/**
- * 本地持久化：解析历史 + 推送记录。
- *
- * 单独成文件的原因：MainActivity 要守 20KB 上限，且这些是纯数据读写、
- * 不含任何界面逻辑。最多各留 50 条，避免 SharedPreferences 无限膨胀。
- */
+/** 本地持久化：解析历史 + 推送记录；数据规则在 LocalRecords（纯 Kotlin，可离线单测）。 */
 object LocalStore {
     private const val NAME = "dlhelper_local"
     private const val RECENT = "recent"
     private const val QUEUE = "queue"
-    private const val MAX = 50
+    private const val QUEUE_LAST_ID = "queue_last_id"
 
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
-    fun recent(context: Context): List<RecentItem> {
-        val raw = prefs(context).getString(RECENT, "[]") ?: "[]"
-        val out = mutableListOf<RecentItem>()
-        try {
-            val arr = JSONArray(raw)
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                out.add(
-                    RecentItem(
-                        url = o.optString("url"),
-                        netdisk = o.optString("netdisk"),
-                        label = o.optString("label"),
-                        title = o.optString("title"),
-                        fileCount = o.optInt("file_count"),
-                        at = o.optLong("at"),
-                    ),
-                )
-            }
-        } catch (t: Throwable) {
-            // 旧数据损坏时当作空历史，不让界面崩在启动路径上。
-        }
-        return out
+    fun recent(context: Context): List<RecentItem> =
+        LocalRecords.parseRecent(prefs(context).getString(RECENT, "[]"))
+
+    private fun writeRecent(context: Context, list: List<RecentItem>) {
+        prefs(context).edit().putString(RECENT, LocalRecords.encodeRecent(list)).apply()
     }
 
     /** 记一条最近解析；同一链接去重并提到最前。 */
     fun remember(context: Context, item: RecentItem) {
-        val list = recent(context).filterNot { it.url == item.url }.toMutableList()
-        list.add(0, item)
-        while (list.size > MAX) list.removeAt(list.size - 1)
-        val arr = JSONArray()
-        list.forEach { r ->
-            arr.put(
-                JSONObject()
-                    .put("url", r.url).put("netdisk", r.netdisk).put("label", r.label)
-                    .put("title", r.title).put("file_count", r.fileCount).put("at", r.at),
-            )
-        }
-        prefs(context).edit().putString(RECENT, arr.toString()).apply()
+        writeRecent(context, LocalRecords.remember(recent(context), item))
     }
 
-    fun queue(context: Context): List<TaskRecord> {
-        val raw = prefs(context).getString(QUEUE, "[]") ?: "[]"
-        val out = mutableListOf<TaskRecord>()
-        try {
-            val arr = JSONArray(raw)
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                out.add(
-                    TaskRecord(
-                        id = o.optLong("id"),
-                        name = o.optString("name"),
-                        state = o.optString("state"),
-                        detail = o.optString("detail"),
-                        at = o.optLong("at"),
-                    ),
-                )
-            }
-        } catch (t: Throwable) {
-            // 同上：损坏的数据视作空队列。
-        }
-        return out
+    /** 删除一条最近解析（按分享链接定位）；返回剩余记录。 */
+    fun deleteRecent(context: Context, url: String): List<RecentItem> {
+        val left = LocalRecords.deleteRecent(recent(context), url)
+        writeRecent(context, left)
+        return left
     }
+
+    /** 清空最近解析；其它本地数据（队列、登录态、设置）不受影响。 */
+    fun clearRecent(context: Context) {
+        prefs(context).edit().remove(RECENT).apply()
+    }
+
+    fun queue(context: Context): List<TaskRecord> =
+        LocalRecords.parseQueue(prefs(context).getString(QUEUE, "[]"))
 
     private fun writeQueue(context: Context, list: List<TaskRecord>) {
-        val arr = JSONArray()
-        list.forEach { r ->
-            arr.put(
-                JSONObject().put("id", r.id).put("name", r.name)
-                    .put("state", r.state).put("detail", r.detail).put("at", r.at),
-            )
-        }
-        prefs(context).edit().putString(QUEUE, arr.toString()).apply()
+        prefs(context).edit().putString(QUEUE, LocalRecords.encodeQueue(list)).apply()
     }
 
-    /** 追加若干任务记录，返回带自增 id 的完整列表。 */
+    /** 追加若干任务记录，返回带自增 id 的完整列表；id 水位独立持久化，删除后也不复用。 */
     fun appendQueue(context: Context, records: List<TaskRecord>): List<TaskRecord> {
-        val list = queue(context).toMutableList()
-        var id = list.maxOfOrNull { it.id } ?: 0L
-        val now = System.currentTimeMillis()
-        records.forEach { r ->
-            id += 1
-            list.add(0, r.copy(id = id, at = now))
-        }
-        while (list.size > MAX) list.removeAt(list.size - 1)
-        writeQueue(context, list)
+        val p = prefs(context)
+        val current = queue(context)
+        val highWater = LocalRecords.nextQueueId(current, p.getLong(QUEUE_LAST_ID, 0L))
+        val list = LocalRecords.appendQueue(current, records, System.currentTimeMillis(), highWater)
+        val nextHighWater = LocalRecords.nextQueueId(list, highWater)
+        p.edit().putString(QUEUE, LocalRecords.encodeQueue(list)).putLong(QUEUE_LAST_ID, nextHighWater).apply()
         return list
     }
 
     fun updateTask(context: Context, id: Long, state: String, detail: String) {
-        val list = queue(context).map {
-            if (it.id == id) it.copy(state = state, detail = detail) else it
-        }
-        writeQueue(context, list)
+        writeQueue(context, LocalRecords.updateTask(queue(context), id, state, detail))
+    }
+
+    /** 删除一条队列记录（按自增 id 定位）；返回剩余记录。 */
+    fun deleteQueue(context: Context, id: Long): List<TaskRecord> {
+        val left = LocalRecords.deleteQueue(queue(context), id)
+        writeQueue(context, left)
+        return left
+    }
+
+    /** 清空本机的队列记录；不取消 GD 中已提交的下载，也不动最近解析。id 水位保留，避免复用。 */
+    fun clearQueue(context: Context) {
+        prefs(context).edit().remove(QUEUE).apply()
     }
 }
-
-/** 队列里的一条任务：只记录我们真实知道的状态，不伪造 GD 的下载进度。 */
-data class TaskRecord(
-    val id: Long,
-    val name: String,
-    /** SUBMITTED / FAILED */
-    val state: String,
-    val detail: String,
-    val at: Long,
-)
 
 /** 把时间戳变成列表里看到的“刚刚 / 12:05 / 昨天 / 12 月 11 日”。 */
 fun friendlyTime(at: Long, now: Long = System.currentTimeMillis()): String {

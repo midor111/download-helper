@@ -1,6 +1,5 @@
 package io.github.downloadhelper.mobile
 
-import android.graphics.Color
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
@@ -12,6 +11,7 @@ import android.widget.TextView
  *
  * 只展示本机记录的真实推送结果：URL 任务到底有没有被 GD 接收（create_task_result）、
  * 失败原因是什么。**不伪造 GD 的下载进度**——那由 GD 自己显示。
+ * 删除只清本机历史记录，不取消 GD 中已提交的下载。
  */
 class QueuePage(private val a: MainActivity) {
 
@@ -21,6 +21,12 @@ class QueuePage(private val a: MainActivity) {
         layoutParams = LinearLayout.LayoutParams(MATCH, MATCH)
     }
     private val body = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
+    private val headActions = LinearLayout(a).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    private var pendingDeleteId: Long? = null
+    private var confirmClear = false
 
     init {
         val head = LinearLayout(a).apply {
@@ -29,6 +35,7 @@ class QueuePage(private val a: MainActivity) {
             setPadding(a.dp(24), a.dp(10), a.dp(24), a.dp(4))
         }
         head.addView(a.textView("下载队列", 31f, Palette.INK, 700, -0.02f), LinearLayout.LayoutParams(0, WRAP, 1f))
+        head.addView(headActions)
         val refresh = LinearLayout(a).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -55,9 +62,23 @@ class QueuePage(private val a: MainActivity) {
         root.addView(a.tabBar(MainActivity.PAGE_QUEUE))
     }
 
+    private fun actionLabel(label: String, color: Int, tagName: String? = null, onClick: () -> Unit): TextView =
+        a.textView(label, 13f, color, 600, 0.01f).apply {
+            setPadding(a.dp(9), a.dp(8), a.dp(5), a.dp(8))
+            isClickable = true
+            background = a.ripple(null, 12)
+            contentDescription = label
+            if (tagName != null) tag = tagName
+            setOnClickListener { onClick() }
+        }
+
     fun render(records: List<TaskRecord>) {
         body.removeAllViews()
+        headActions.removeAllViews()
+        if (records.none { it.id == pendingDeleteId }) pendingDeleteId = null
         if (records.isEmpty()) {
+            pendingDeleteId = null
+            confirmClear = false
             val empty = a.card {
                 setPadding(a.dp(22), a.dp(24), a.dp(22), a.dp(24))
                 addView(a.textView("还没有推送记录", 16f, Palette.INK, 600))
@@ -74,20 +95,34 @@ class QueuePage(private val a: MainActivity) {
             return
         }
 
+        if (confirmClear) {
+            headActions.addView(actionLabel("取消", Palette.INK2) { confirmClear = false; render(records) })
+            headActions.addView(actionLabel("确认清空", Palette.ERR, "confirmClearQueue") {
+                confirmClear = false
+                a.clearQueueHistory()
+            }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = a.dp(4) })
+            body.addView(a.textView("只清除本机记录，不会取消 GD 里已提交的下载，也不影响最近解析。", 13f, Palette.INK2, 400).apply {
+                setLineSpacing(1.25f, 1f)
+                setPadding(a.dp(4), a.dp(2), a.dp(4), a.dp(8))
+            })
+        } else if (pendingDeleteId == null) {
+            headActions.addView(actionLabel("清空", Palette.ACCENT, "clearQueue") {
+                pendingDeleteId = null
+                confirmClear = true
+                render(records)
+            })
+        }
+
         // 按状态分组：失败的单列一组，方便处理；其余按时间倒序。
         val failed = records.filter { it.state == "FAILED" }
         val submitted = records.filter { it.state != "FAILED" }
 
         if (submitted.isNotEmpty()) {
-            body.addView(a.textView("已交给 Ghost Downloader", 13.5f, Palette.INK, 600, 0.01f).apply {
-                setPadding(a.dp(4), a.dp(2), a.dp(4), a.dp(8))
-            })
+            body.addView(sectionTitle("已交给 Ghost Downloader", a.dp(2), a.dp(8)))
             body.addView(recordCard(submitted))
         }
         if (failed.isNotEmpty()) {
-            body.addView(a.textView("没推成的文件", 13.5f, Palette.INK, 600, 0.01f).apply {
-                setPadding(a.dp(4), a.dp(16), a.dp(4), a.dp(8))
-            })
+            body.addView(sectionTitle("没推成的文件", if (submitted.isEmpty()) a.dp(2) else a.dp(16), a.dp(8)))
             body.addView(recordCard(failed))
         }
         body.addView(a.textView("这里只记录“有没有交给 GD、失败原因是什么”。下载进度、速度和完成状态请到 GD 里看。", 12.5f, Palette.INK3, 400).apply {
@@ -96,19 +131,23 @@ class QueuePage(private val a: MainActivity) {
         })
     }
 
+    private fun sectionTitle(label: String, top: Int, bottom: Int): TextView =
+        a.textView(label, 13.5f, Palette.INK, 600, 0.01f).apply {
+            setPadding(a.dp(4), top, a.dp(4), bottom)
+        }
+
     private fun recordCard(list: List<TaskRecord>): View {
         val card = a.card(false) {
             list.forEachIndexed { index, r ->
+                val confirming = pendingDeleteId == r.id
                 val row = LinearLayout(a).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(a.dp(2), a.dp(13), a.dp(2), a.dp(13))
-                    isClickable = true
-                    background = a.ripple(null, 12)
-                    setOnClickListener { a.openRecord(r) }
+                    setPadding(a.dp(2), a.dp(10), a.dp(2), a.dp(10))
+                    setOnClickListener { if (!confirmClear && pendingDeleteId == null) a.openRecord(r) }
                 }
                 row.addView(a.fileIcon(r.name, 42).apply {
-                    (layoutParams as LinearLayout.LayoutParams).marginEnd = a.dp(13)
+                    (layoutParams as LinearLayout.LayoutParams).marginEnd = a.dp(12)
                 })
                 val col = LinearLayout(a).apply {
                     orientation = LinearLayout.VERTICAL
@@ -126,19 +165,31 @@ class QueuePage(private val a: MainActivity) {
                     ellipsize = android.text.TextUtils.TruncateAt.END
                 })
                 row.addView(col)
-                if (r.state == "FAILED") {
-                    row.addView(a.icon(R.drawable.ic_err, 18, Palette.ERR).apply {
-                        (layoutParams as LinearLayout.LayoutParams).marginStart = a.dp(8)
-                    })
-                } else {
-                    row.addView(a.icon(R.drawable.ic_ok, 18, Palette.OK).apply {
-                        (layoutParams as LinearLayout.LayoutParams).marginStart = a.dp(8)
-                    })
+                if (!confirmClear) {
+                    if (confirming) {
+                        row.addView(actionLabel("取消", Palette.INK2) {
+                            pendingDeleteId = null
+                            render(a.queueRecords)
+                        })
+                        row.addView(actionLabel("确认删除", Palette.ERR, "confirmDeleteQueue") {
+                            pendingDeleteId = null
+                            a.deleteQueueRecord(r.id)
+                        })
+                    } else {
+                        row.addView(actionLabel("删除", Palette.INK3, "deleteQueue") {
+                            pendingDeleteId = r.id
+                            confirmClear = false
+                            render(a.queueRecords)
+                        })
+                        row.addView(a.icon(if (r.state == "FAILED") R.drawable.ic_err else R.drawable.ic_ok, 18, if (r.state == "FAILED") Palette.ERR else Palette.OK).apply {
+                            (layoutParams as LinearLayout.LayoutParams).marginStart = a.dp(4)
+                        })
+                    }
                 }
                 addView(row)
                 if (index != list.size - 1) addView(a.hairline(Palette.LINE_SOFT).apply {
                     layoutParams = LinearLayout.LayoutParams(MATCH, a.dp(1).coerceAtLeast(1)).apply {
-                        marginStart = a.dp(55)
+                        marginStart = a.dp(54)
                     }
                 })
             }

@@ -58,3 +58,6 @@ build/gradle/
 build/apk-check/
 build/final-app.imy
 dist-android/
+
+# JVM 测试运行器输出与临时依赖（不入库）
+android/jvm-test/

@@ -3,7 +3,7 @@
 六个网盘（夸克 / 百度 / UC / 蓝奏云 / 蓝奏云优享 / 小飞机盘）分享链接
 → Ghost Downloader 下载任务。托盘常驻 + 命令行两套入口；安卓轻壳见 `android/`。
 
-交差前：`uv run pytest tests -q`（当前 **528 passed, 4 skipped**）。
+交差前：`uv run pytest tests -q`（当前 **549 passed, 4 skipped**）。
 判据用 passed/failed 计数，**不要用进程退出码**（Qt 在 Windows 上不可靠）；
 数字漂移时以实际输出为准并顺手改这一行。
 
@@ -28,7 +28,8 @@
 | 单文件 ≤20KB | `.git/hooks/pre-commit` + `test_android_project_rules.py`（安卓源）|
 | 安卓桥接报文与 GD 协议一致 | `test_android_bridge_protocol.py` + `test_android_kotlin_parity.py` |
 | APK 里真有 Python 源码；dist 与 build 产物同一份；新类在包里 | `test_android_packaging.py` |
-| 安卓权限最小化：仅 INTERNET+CAMERA，无存储权限；扫码不依赖 GMS | `test_android_features.py` |
+| 安卓权限最小化：INTERNET+CAMERA+REQUEST_INSTALL_PACKAGES，无存储权限；扫码不依赖 GMS | `test_android_features.py` + `test_android_records_update.py` |
+| 安卓已解析/队列记录可删可清且互不影响；应用内更新校验版本、可信源与 SHA-256、系统安装确认 | `test_android_records_update.py` + `android/jvm_test.ps1` |
 | 百度凭据 Keystore 加密、不落明文/日志 | `test_android_features.py::test_baidu_credentials_are_encrypted_with_keystore` |
 | 回归测试先证明会失败（注入 bug → FAILED → 恢复 → PASSED） | `tools/verify/prove_*.py` |
 
