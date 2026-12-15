@@ -63,7 +63,7 @@ def test_pure_jvm_update_and_records_tests_pass_when_runner_is_available():
         cwd=str(REPO), capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     out = (result.stdout or "") + (result.stderr or "")
-    if "缺少测试依赖" in out or "No such file" in out and "kotlin-compiler" in out:
+    if "缺少测试依赖" in out or "缺少本地 Gradle 缓存依赖" in out or "No such file" in out and "kotlin-compiler" in out:
         pytest.skip("本机未缓存离线 JVM 测试依赖")
     assert "OK (27 tests)" in out and result.returncode == 0, out[-3000:]
 
