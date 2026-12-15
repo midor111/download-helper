@@ -90,6 +90,17 @@ UA/Cookie 一起交给 GD。百度网盘的直链不带这些头会直接 403—
 缺少任意一项时 `release.yml` 会失败，不会悄悄退回不同的 debug 证书让所有用户升级失败。
 旧版发布使用的是每次 CI 生成的 debug 签名：**从旧版切到第一个固定签名正式版时，可能需要先卸载旧版再装一次**（会清本机记录）；此后的新版本可在应用内覆盖安装。
 
+**首次配置（Windows 一键脚本）**：在已登录 `gh` 的本机运行一次：
+
+```powershell
+pwsh -NoProfile -File tools/release/setup_android_signing.ps1
+```
+
+脚本用 JDK 17 的 keytool 生成固定发布密钥库，保存到 `~/.dlhelper/android-release.jks`（仓库外），
+同时把口令存到同目录仅供本机保管；随后通过 `gh secret set` 写入上述四个仓库 Secrets，并触发当前版本 tag 的 release 工作流。
+它不会把私钥写进仓库。**请把密钥库与口令备份到密码管理器**；以后所有正式版都必须用同一把发布密钥，丢了无法覆盖升级。
+已有密钥库时加 `-ReuseExisting` 只上传现有材料，不重新生成。
+
 `tools/release/android_version.py` 是版本号单一来源；正式发布前递增版本并打对应 tag，工作流会按 `tools/release/android_manifest.py` 从最终 APK 生成并回验 `android-update.json`，与 APK 一起发布。
 
 ## 构建

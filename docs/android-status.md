@@ -8,7 +8,7 @@
 > - 离线验证：`android/jvm_test.ps1` 27 条全通过（纯 JVM 实际运行更新解析/HTTP 分页/重定向/摘要/截断/缓存与记录规则）；注入验证：路径拦截失效→1 failed、摘要校验失效→2 failed、队列 ID 水位失效→1 failed、单条删除误清空→1 failed、APK 漏安装权限→1 failed；恢复后均通过。
 > - 构建验证：`build_apk.ps1` 成功；versionCode 800004 / versionName 0.8.0；APK `dist-android/DLHelper-0.8.0-arm64.apk` 与 build 输出一致；aapt2 权限为 INTERNET + CAMERA + REQUEST_INSTALL_PACKAGES；apksigner verify 通过；新类在 dex。
 > - **未真机验证**：真机删除交互、真实 GitHub 更新下载、系统安装授权/覆盖安装、固定签名升级连续性（本机无 adb 设备，且测试密钥生成命令被环境安全策略拦截）。
-> - **待仓库管理员配置**：`release.yml` 正式发布需配置四个 Android 签名 Secrets（见 android/README.md）；本地构建仍是 debug 签名。2026-12-15 核对 GitHub 仓库 Actions Secrets 为 0 项，因此固定签名发布暂被阻塞，未降级用 debug 签名发布。
+> - **待仓库管理员配置**：`release.yml` 正式发布需配置四个 Android 签名 Secrets（见 android/README.md）；本地构建仍是 debug 签名。2026-12-15 核对 GitHub 仓库 Actions Secrets 为 0 项，因此固定签名发布暂被阻塞，未降级用 debug 签名发布。可运行 `pwsh -NoProfile -File tools/release/setup_android_signing.ps1` 一键生成并配置（密钥库保存在仓库外）。
 
 ## 2026-12-14 晚：界面重置落地（v2 设计稿 → 代码）
 
