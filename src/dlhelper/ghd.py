@@ -164,8 +164,15 @@ class GhostDownloader:
             )
 
         try:
+            # 托盘版是 console 子系统，GUI 模式启动后会调用 FreeConsole() 脱离控制台
+            # （见 console_bridge）。脱离后继承来的 stdin/stdout 句柄全部失效；
+            # 此时 subprocess.run(capture_output=True) 不显式给 stdin=DEVNULL，
+            # 管道/句柄创建会抛 [WinError 50] 不支持该请求（2026-12-17 实测：
+            # 0.7.0 与 0.8.0 的托盘下载全部在提交前失败，ghd 完全收不到任务，
+            # 而源码运行/命令行模式正常）。DEVNULL 给出有效句柄，与是否冻结无关。
             completed = subprocess.run(
                 [str(self.exe), *args],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -175,6 +182,11 @@ class GhostDownloader:
             )
         except subprocess.TimeoutExpired as exc:
             raise GhdError(f"ghd {args[0] if args else ''} 超时") from exc
+        except OSError as exc:
+            raise GhdError(
+                f"无法启动下载器 {self.exe.name}：{exc}",
+                stderr=str(exc),
+            ) from exc
 
         raw = (completed.stdout or "").strip()
         if not raw:

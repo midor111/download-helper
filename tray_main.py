@@ -291,15 +291,16 @@ def main() -> int:
 
                 summary = result.get("summary", {})
                 _log(f"下载结束: {summary}")
-                done = summary.get("done", 0) + summary.get("skipped", 0)
-                failed = summary.get("failed", 0)
-                app.after(
-                    lambda: app.notify(
-                        "下载完成" if not failed else "部分失败",
-                        f"成功 {done} 个，失败 {failed} 个",
-                    )
-                )
-                app.after(lambda: app.set_status("就绪"))
+                title, message = _download_outcome(result)
+                if title != "下载完成":
+                    # 失败原因必须落到日志里（托盘窗口程序看不到 print）。
+                    _log(f"下载失败原因: {message}")
+                app.after(lambda title=title, message=message: app.notify(title, message[:200]))
+                if title == "下载完成":
+                    app.after(lambda: app.set_status("就绪"))
+                else:
+                    # 失败时不能立刻回到「就绪」把原因盖掉。
+                    app.after(lambda message=message: app.set_status(message))
 
             runner.submit(f"下载 {len(files)} 个文件", download_work)
 
@@ -335,6 +336,24 @@ class _TrayArgs:
         self.gui = True
         self.no_wait = False
         self.pwd = ""
+
+
+def _download_outcome(result: dict) -> tuple[str, str]:
+    """把 download_tree 的结果变成给用户看的 (标题, 文案)。
+
+    失败时必须带上真实原因（result['events'] 里形如「✗ 文件名：原因」），
+    否则界面只剩「成功 0 个，失败 5 个」，用户和日志都查不到为什么失败。
+    """
+    summary = result.get("summary", {}) or {}
+    done = int(summary.get("done", 0)) + int(summary.get("skipped", 0))
+    failed = int(summary.get("failed", 0))
+    if not failed:
+        return "下载完成", f"成功 {done} 个，失败 {failed} 个"
+    from dlhelper.flow import _failure_hint
+
+    reason = _failure_hint(result)
+    title = "下载失败" if not done else "部分失败"
+    return title, f"成功 {done} 个，失败 {failed} 个 · {reason}"
 
 
 if __name__ == "__main__":

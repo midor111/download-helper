@@ -235,6 +235,7 @@ class BaiduClient(TransferMixin):
         # errtype 才是真正的错误分类：实测 errno 普遍是 -130，
         # 而 mispw_9 / mis_105 / mis_2 这些细节只出现在 errtype 里。
         errtype = str(payload.get("errtype") or "")
+        if errtype == "0": errtype = ""
         if errno in (0, None) and not errtype:
             return
         try:
@@ -243,6 +244,11 @@ class BaiduClient(TransferMixin):
             code = None
         message = str(payload.get("show_msg") or payload.get("error_msg")
                       or payload.get("errmsg") or "")
+
+        d = payload.get("data") or {}
+        if code == -130 and not errtype:
+            if isinstance(d, dict) and (d.get("list") or d.get("title")): return
+            raise BaiduShareExpiredError("分享失效或取消（-130）")
 
         # 实测映射（2026-12-10，匿名访问公开分享）
         if errtype in ("mispwd-9", "mispw_9"):
