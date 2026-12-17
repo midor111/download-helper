@@ -16,11 +16,14 @@
 - **百度失效分享正确归类**：接口返回 `errno=-130`、`errtype=0` 且没有文件数据时，
   明确提示分享已失效或取消；`data` 中确实有文件的兼容响应仍可正常列出。
   APK 与桌面版共用同一份解析代码，因此安卓包也包含这项修复。
+- **后台任务的完成时序**：`TaskRunner` 改为在任务真正结束后再发出完成/失败信号，
+  窗口隐藏时提示也能在收到信号后清掉，不再把回归测试偶发卡在发布门禁。
 
 ### 发布与验证
 
-- 新增回归测试覆盖未配置标准输入时传 `DEVNULL`、启动异常转换、托盘失败提示与百度 `-130` 的失效/有效响应。
-- 离线全量测试：563 passed；正式包由 GitHub Actions 的 `release` 工作流重新构建与校验，
+- 新增回归测试覆盖未配置标准输入时传 `DEVNULL`、启动异常转换、托盘失败提示、百度 `-130` 的失效/有效响应，
+  以及任务结束信号到达时 `runner.busy` 已为 `false`。
+- 离线全量测试：565 passed；正式包由 GitHub Actions 的 `release` 工作流重新构建与校验，
   同一 Release 除要求的 APK 与两个 Win64 portable zip 外，还附带供安卓应用内更新使用的 `android-update.json`。
 - 安卓与 Windows 的版本独立：本次 `BASE_ANDROID_REVISION` 为 5、`versionCode` 为 `800005`；
   Windows 发布门禁使用 `android_version.py --windows-version` 输出 `0.8.1`，不再从安卓修订 tag 推导。

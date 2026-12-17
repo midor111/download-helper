@@ -44,15 +44,14 @@ class TaskRunner(QObject):
         if self._closed:
             return
 
-        def wrapper() -> None:
+        def wrapper() -> tuple[bool, str]:
             self.started.emit(name)
             try:
                 func(*args, **kwargs)
             except Exception as exc:  # noqa: BLE001
                 detail = "".join(traceback.format_exception_only(type(exc), exc)).strip()
-                self.failed.emit(name, detail)
-            else:
-                self.finished.emit(name)
+                return False, detail
+            return True, ""
 
         try:
             future = self._pool.submit(wrapper)
@@ -62,6 +61,20 @@ class TaskRunner(QObject):
         self._futures.append(future)
         # 顺手清理已完成的
         self._futures = [f for f in self._futures if not f.done() or f is future]
+
+        def emit_outcome(done: Future) -> None:
+            # add_done_callback 只在 Future 标记完成后执行：此时 busy 已为 False。
+            # 信号可以排队到主线程稍后处理，也可以直接调用槽；不论哪种，槽看到的都是完成态。
+            # 不能提前在 wrapper 里 emit：那时 Future 还在 RUNNING，隐藏窗口的提示会刷新为旧状态。
+            if done.cancelled():
+                return
+            succeeded, detail = done.result()
+            if succeeded:
+                self.finished.emit(name)
+            else:
+                self.failed.emit(name, detail)
+
+        future.add_done_callback(emit_outcome)
 
     def shutdown(self, *, wait: bool = False) -> None:
         """关闭执行器。wait=False 时不等待正在跑的任务。"""

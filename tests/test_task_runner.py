@@ -46,6 +46,18 @@ def pump(app, seconds: float, tick_store: list) -> int:
     return len(tick_store)
 
 
+def pump_until(app, predicate, timeout: float) -> bool:
+    """处理事件直到任务状态与回到主线程的信号都收敛，或超时。"""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        app.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.01)
+    app.processEvents()
+    return bool(predicate())
+
+
 class TestTaskRunnerDoesNotBlock:
     def test_ui_stays_responsive_during_long_task(self, app):
         """核心回归：后台任务运行期间 UI 定时器必须持续触发。"""
@@ -101,6 +113,42 @@ class TestTaskRunnerDoesNotBlock:
         pump(app, 0.6, [])
         assert not runner.busy
         runner.shutdown()
+
+    def test_completion_signals_fire_only_after_task_is_no_longer_busy(self, app):
+        """完成信号可能在主线程排队之前，也可能被直接调用；两种连接都要看到真实完成态。
+
+        2026-12-17 v0.8.1 发布门禁回归：旧实现在 Future 完成前从工作线程 emit finished/failed。
+        隐藏窗口的提示只在收到信号时刷新，若此时 busy 仍为 True，就会把「后台有任务在执行」
+        刷成残留文本；窗口未显示时没有定时器兜底。DirectConnection 用来固定出这个时序。
+        """
+        from PySide6.QtCore import Qt
+
+        # 完成态以「这个任务结束后没有其它在跑的任务」为前提；成功与失败分别用独立执行器，
+        # 避免把另一个排队任务尚未完成时的 busy=True 误判为信号时序问题。
+        success_runner = TaskRunner(max_workers=1)
+        failure_runner = TaskRunner(max_workers=1)
+        seen_finished = []
+        seen_failed = []
+        success_runner.finished.connect(
+            lambda name: seen_finished.append((name, success_runner.busy)),
+            Qt.ConnectionType.DirectConnection,
+        )
+        failure_runner.failed.connect(
+            lambda name, detail: seen_failed.append((name, detail, failure_runner.busy)),
+            Qt.ConnectionType.DirectConnection,
+        )
+
+        def boom():
+            raise ValueError("故意失败")
+
+        success_runner.submit("ok", lambda: None)
+        failure_runner.submit("bad", boom)
+        assert pump_until(app, lambda: len(seen_finished) == 1 and len(seen_failed) == 1, timeout=3.0)
+        assert seen_finished == [("ok", False)], f"finished 到达时任务必须已结束：{seen_finished}"
+        assert seen_failed[0][0] == "bad" and "故意失败" in seen_failed[0][1]
+        assert seen_failed[0][2] is False, f"failed 到达时任务必须已结束：{seen_failed}"
+        success_runner.shutdown()
+        failure_runner.shutdown()
 
     def test_submit_after_shutdown_is_safe(self, app):
         runner = TaskRunner(max_workers=1)
