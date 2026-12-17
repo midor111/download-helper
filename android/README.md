@@ -101,7 +101,7 @@ pwsh -NoProfile -File tools/release/setup_android_signing.ps1
 它不会把私钥写进仓库。**请把密钥库与口令备份到密码管理器**；以后所有正式版都必须用同一把发布密钥，丢了无法覆盖升级。
 已有密钥库时加 `-ReuseExisting` 只上传现有材料，不重新生成。
 
-`tools/release/android_version.py` 是版本号单一来源；正式发布前递增版本并打对应 tag，工作流会按 `tools/release/android_manifest.py` 从最终 APK 生成并回验 `android-update.json`，与 APK 一起发布。
+`tools/release/android_version.py` 管理安卓 `versionCode`（`800005`）与独立的 Windows 发布版本（`0.8.1`）；发版时按 Windows 版本打 tag，例如 `v0.8.1`。工作流用 `android_version.py --windows-version` 生成 Windows portable 包名；安卓 `BASE_ANDROID_REVISION` 递增不改变 Windows 版本。工作流会按 `tools/release/android_manifest.py` 从最终 APK 生成并回验 `android-update.json`，与固定文件名的 APK、Windows 包一起发布。
 
 ## 构建
 

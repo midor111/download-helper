@@ -149,11 +149,70 @@ def test_release_version_and_manifest_rules():
     # 未来若把轮次回退（低于现有历史最大值）必须被挡住。
     with pytest.raises(ValueError): android_version.validate_against_existing(["v0.7.0-android.9"], 3, "v0.7.0-android.2")
     code, name, tag = android_version.planned_release()
-    assert code == 800004 and name == "0.8.0" and tag == "v0.8.0-android.4"
+    assert code == 800005 and name == "0.8.0" and tag == "v0.8.1"
     gradle = _read(GRADLE)
     assert "android_version.py" in gradle, "Gradle 必须从同一份版本规则读取 versionCode/versionName"
     assert "recordReleaseEvidence" not in gradle, "清单不得由 Gradle 另写一份：统一由 android_manifest.py 生成"
     assert "versionCode = packagedVersionCode" in gradle and "versionName = packagedVersionName" in gradle
+
+
+def test_windows_portable_release_is_independent_of_android_revision(tmp_path, capsys):
+    """Windows 包用独立版本和 portable 名称；安卓版本变化不应改写 Windows 版本，反之亦然。"""
+    existing = ["v0.7.0", "v0.7.0-android.3", "v0.8.0-android.4"]
+    code, name, tag = android_version.planned_release()
+    assert (code, name, tag) == (800005, "0.8.0", "v0.8.1")
+    android_version.validate_against_existing(existing, code, tag)
+    assert android_version.main(["--windows-version"]) == 0
+    assert capsys.readouterr().out.strip() == (REPO / "pyproject.toml").read_text(encoding="utf-8").split('version = "', 1)[1].split('"', 1)[0] == tag.removeprefix("v")
+    wf = _read(RELEASE_WORKFLOW)
+    assert "android_version.py --check-existing" in wf and "--github-output \"$GITHUB_OUTPUT\"" in wf
+    assert "windowsVersion: ${{ steps.version.outputs.windowsVersion }}" in wf
+    assert "windowsVersion={WINDOWS_VERSION}" in (REPO / "tools" / "release" / "android_version.py").read_text(encoding="utf-8")
+    version_outputs = tmp_path / "github-output.txt"
+    tag_file = tmp_path / "existing.txt"
+    tag_file.write_text("\n".join(existing) + "\n", encoding="utf-8")
+    assert android_version.main(["--check-existing", str(tag_file), "--github-output", str(version_outputs)]) == 0
+    outputs = dict(line.split("=", 1) for line in version_outputs.read_text(encoding="utf-8").splitlines())
+    assert outputs == {"versionCode": "800005", "versionName": "0.8.0", "tag": "v0.8.1", "windowsVersion": "0.8.1"}
+    # Windows 版本独立于安卓修订号；改 Windows 版本不会改安卓版本码，反之亦然。
+    assert not tag.endswith(f"-android.{android_version.BASE_ANDROID_REVISION}")
+    android_version.WINDOWS_VERSION = "0.9.0"
+    try:
+        assert android_version.planned_release() == (800005, "0.8.0", "v0.9.0")
+    finally:
+        android_version.WINDOWS_VERSION = "0.8.1"
+    packaging = wf.split("- name: 压缩发布包", 1)[1].split("- name: 上传构建产物", 1)[0]
+    assert "needs.build-apk.outputs.windowsVersion" in packaging and "github.ref_name" not in packaging
+    assert 'out/DownloadHelper-$ver-win64-portable.zip' in packaging and 'out/dl-helper-$ver-win64-portable.zip' in packaging
+    assert 'win64.zip' not in packaging
+    publish = wf.split("uses: softprops/action-gh-release@v2", 1)[1].split("body: |", 1)[0]
+    assert 'name: "v${{ needs.build-apk.outputs.windowsVersion }}"' in publish
+    files = re.search(r"files:\s*\|\s*\n((?:\s+out/[^\n]+\n?)+)", publish).group(1).splitlines()
+    assert [x.strip() for x in files] == [
+        "out/DownloadHelper-${{ env.VERSION }}-win64-portable.zip",
+        "out/dl-helper-${{ env.VERSION }}-win64-portable.zip",
+        "out/DLHelper-android-arm64-debug.apk",
+        "out/android-update.json",
+    ], "发布资产必须精确匹配本次 portable 命名、安卓固定 APK 与更新清单"
+    # 实际运行 --check-existing：新 Windows tag 可以发布；重复 tag 与不够新的安卓构建被拒绝。
+    tags = tmp_path / "tags.txt"
+    tags.write_text("\n".join(existing) + "\n", encoding="utf-8")
+    assert android_version.main(["--check-existing", str(tags)]) == 0
+    code_before = code
+    android_version.BASE_ANDROID_REVISION -= 1
+    try:
+        next_code, next_name, next_tag = android_version.planned_release()
+        assert next_code < code_before and next_name == name and next_tag == tag
+        assert android_version.main(["--check-existing", str(tags)]) != 0
+        next_output = tmp_path / "rejected-output.txt"
+        assert android_version.main(["--check-existing", str(tags), "--github-output", str(next_output)]) != 0
+        assert not next_output.exists(), "校验失败不能写 GitHub 输出"
+    finally:
+        android_version.BASE_ANDROID_REVISION += 1
+        android_version.WINDOWS_VERSION = "0.8.1"
+    # 只改 Windows 版本也不得覆盖已发布的 tag。
+    tags.write_text("\n".join(existing + [tag]) + "\n", encoding="utf-8")
+    assert android_version.main(["--check-existing", str(tags)]) != 0
 
 
 def test_manifest_generator_roundtrip_and_tamper_detection(tmp_path):
@@ -189,7 +248,7 @@ def test_release_workflow_publishes_signed_apk_with_matching_manifest():
     files_match = re.search(r"files:\s*\|\s*\n((?:\s+out/[^\n]+\n?)+)", release_action)
     assert files_match, "softprops 发布步骤缺少 files 资产列表"
     files_lines = [line.strip() for line in files_match.group(1).splitlines() if line.strip()]
-    assert "out/*.apk" in files_lines and "out/android-update.json" in files_lines, f"发布资产缺 APK 或更新清单：{files_lines}"
+    assert "out/DLHelper-android-arm64-debug.apk" in files_lines and "out/android-update.json" in files_lines, f"发布资产缺 APK 或更新清单：{files_lines}"
     assert "assembleDebug" in wf and "gradle --no-daemon --console=plain assembleDebug" in wf
     assert "out/DLHelper-android-arm64-debug.apk" in wf
     assert "cp out/android-update.json" not in wf, "发布前不要改名或复制清单"
@@ -225,7 +284,14 @@ def test_shipped_apk_has_minimal_new_permission_and_expected_installer_dex():
     assert result.returncode == 0, result.stderr
     badging = result.stdout
     assert "name='io.github.downloadhelper.mobile'" in badging
-    assert "versionCode='800004'" in badging and "versionName='0.8.0'" in badging
+    assert "versionCode='800005'" in badging and "versionName='0.8.0'" in badging
+    # 本机旧产物先于新版本；只有测试实际构建的同版本包才检查是否包含本版修复。
+    if "versionCode='800005'" in badging:
+        with zipfile.ZipFile(apk) as z:
+            imy = z.read("assets/chaquopy/app.imy")
+        with zipfile.ZipFile(__import__("io").BytesIO(imy)) as z:
+            pyc = z.read("dlhelper/ghd.pyc")
+        assert b"DEVNULL" in pyc, "新版 APK 必须包含托盘下载的 DEVNULL 修复"
     declared = set(re.findall(r"uses-permission: name='([^']+)'", badging))
     assert "android.permission.INTERNET" in declared
     assert "android.permission.CAMERA" in declared
