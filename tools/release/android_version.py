@@ -10,7 +10,7 @@ from pathlib import Path
 BASE_VERSION = (0, 8, 0)
 BASE_ANDROID_REVISION = 5
 # Windows portable 包有自己的版本号；只有发布 Windows 包时才递增，不受安卓修订号影响。
-WINDOWS_VERSION = "0.8.1"
+WINDOWS_VERSION = "0.8.2"
 
 
 def version_code(major: int, minor: int, patch: int, revision: int) -> int:

@@ -149,7 +149,7 @@ def test_release_version_and_manifest_rules():
     # 未来若把轮次回退（低于现有历史最大值）必须被挡住。
     with pytest.raises(ValueError): android_version.validate_against_existing(["v0.7.0-android.9"], 3, "v0.7.0-android.2")
     code, name, tag = android_version.planned_release()
-    assert code == 800005 and name == "0.8.0" and tag == "v0.8.1"
+    assert code == 800005 and name == "0.8.0" and tag == "v0.8.2"
     gradle = _read(GRADLE)
     assert "android_version.py" in gradle, "Gradle 必须从同一份版本规则读取 versionCode/versionName"
     assert "recordReleaseEvidence" not in gradle, "清单不得由 Gradle 另写一份：统一由 android_manifest.py 生成"
@@ -160,7 +160,7 @@ def test_windows_portable_release_is_independent_of_android_revision(tmp_path, c
     """Windows 包用独立版本和 portable 名称；安卓版本变化不应改写 Windows 版本，反之亦然。"""
     existing = ["v0.7.0", "v0.7.0-android.3", "v0.8.0-android.4"]
     code, name, tag = android_version.planned_release()
-    assert (code, name, tag) == (800005, "0.8.0", "v0.8.1")
+    assert (code, name, tag) == (800005, "0.8.0", "v0.8.2")
     android_version.validate_against_existing(existing, code, tag)
     assert android_version.main(["--windows-version"]) == 0
     assert capsys.readouterr().out.strip() == (REPO / "pyproject.toml").read_text(encoding="utf-8").split('version = "', 1)[1].split('"', 1)[0] == tag.removeprefix("v")
@@ -173,14 +173,14 @@ def test_windows_portable_release_is_independent_of_android_revision(tmp_path, c
     tag_file.write_text("\n".join(existing) + "\n", encoding="utf-8")
     assert android_version.main(["--check-existing", str(tag_file), "--github-output", str(version_outputs)]) == 0
     outputs = dict(line.split("=", 1) for line in version_outputs.read_text(encoding="utf-8").splitlines())
-    assert outputs == {"versionCode": "800005", "versionName": "0.8.0", "tag": "v0.8.1", "windowsVersion": "0.8.1"}
+    assert outputs == {"versionCode": "800005", "versionName": "0.8.0", "tag": "v0.8.2", "windowsVersion": "0.8.2"}
     # Windows 版本独立于安卓修订号；改 Windows 版本不会改安卓版本码，反之亦然。
     assert not tag.endswith(f"-android.{android_version.BASE_ANDROID_REVISION}")
     android_version.WINDOWS_VERSION = "0.9.0"
     try:
         assert android_version.planned_release() == (800005, "0.8.0", "v0.9.0")
     finally:
-        android_version.WINDOWS_VERSION = "0.8.1"
+        android_version.WINDOWS_VERSION = "0.8.2"
     packaging = wf.split("- name: 压缩发布包", 1)[1].split("- name: 上传构建产物", 1)[0]
     assert "needs.build-apk.outputs.windowsVersion" in packaging and "github.ref_name" not in packaging
     assert 'out/DownloadHelper-$ver-win64-portable.zip' in packaging and 'out/dl-helper-$ver-win64-portable.zip' in packaging
@@ -209,7 +209,7 @@ def test_windows_portable_release_is_independent_of_android_revision(tmp_path, c
         assert not next_output.exists(), "校验失败不能写 GitHub 输出"
     finally:
         android_version.BASE_ANDROID_REVISION += 1
-        android_version.WINDOWS_VERSION = "0.8.1"
+        android_version.WINDOWS_VERSION = "0.8.2"
     # 只改 Windows 版本也不得覆盖已发布的 tag。
     tags.write_text("\n".join(existing + [tag]) + "\n", encoding="utf-8")
     assert android_version.main(["--check-existing", str(tags)]) != 0

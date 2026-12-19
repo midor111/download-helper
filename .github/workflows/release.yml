@@ -316,8 +316,8 @@ jobs:
             | 文件 | 平台 | 用途 |
             |---|---|---|
             | `DLHelper-android-arm64-debug.apk` | 安卓 0.8.0（`versionCode 800005`）· arm64 / 8.0+ | 手机上解析分享链接，推给 GD 安卓版下载 |
-            | `DownloadHelper-${{ env.VERSION }}-win64-portable.zip` | Windows 0.8.1 · portable | **桌面日常使用**，托盘常驻，解压后双击 exe |
-            | `dl-helper-${{ env.VERSION }}-win64-portable.zip` | Windows 0.8.1 · portable | 命令行，给脚本 / 批处理用 |
+            | `DownloadHelper-${{ env.VERSION }}-win64-portable.zip` | Windows 0.8.2 · portable | **桌面日常使用**，托盘常驻，解压后双击 exe |
+            | `dl-helper-${{ env.VERSION }}-win64-portable.zip` | Windows 0.8.2 · portable | 命令行，给脚本 / 批处理用 |
 
             应用内更新请使用同一 Release 中的 `android-update.json` 与 `DLHelper-android-arm64-debug.apk`。
 
@@ -326,20 +326,12 @@ jobs:
             只支持 **arm64** 设备（Chaquopy 3.12 只出 64 位），Android 8.0+。
             这是 **固定发布签名**（文件名里的 `debug` 是历史兼容名），安装时系统会提示「未知来源」，属正常。
 
-            ### 本版修复
+            ### 本版变更
 
-            - **Windows 托盘版提交下载**：修复托盘脱离控制台后启动 `ghd` 失败、
-              下载任务在提交前就报 `[WinError 50]` 的问题。请使用本次新构建的 Windows 包覆盖旧版解压出的目录。
-            - **下载失败原因可见**：失败通知和状态栏会显示真实原因，日志也会记录，不再只剩失败数量。
-            - **后台任务完成时序**：任务结束信号仅在执行器已不忙后发出，隐藏窗口也不会残留「后台有任务在执行」提示。
-            - **百度失效分享**：`errno=-130` 且没有文件数据的失效或取消分享会明确提示已失效，
-              不再误报为笼统的接口错误；响应里确实带文件数据时仍然兼容。安卓包共用这份解析代码。
+            - **Windows 选定输出目录**：主窗口显示当前「输出目录」并提供「选择输出目录…」按钮；文件勾选窗口的「更改…」共用非模态目录选择器。选定后保存并用于后续下载，取消保留原目录。请使用本次新构建的 Windows 包覆盖旧版解压出的目录。
+            - **命令行托盘入口**：提交时使用界面最新选定的输出目录，后台更新标签通过主线程刷新。
 
-            应用内更新沿用设置页的「软件更新」功能，使用本 Release 的 `android-update.json` 与 APK；
-            本次 Release 以 Windows 发布版本 `v0.8.1` 命名；APK 的安卓应用版本保持 `0.8.0`，
-            构建号递增为 `versionCode 800005`（高于上一版的 `800004`）。APK 文件名里的 `debug` 与 `-android` 是固定的发布契约，
-            Windows 便携包的版本号独立递增，不再带安卓版本号。
-            最近解析/下载队列记录删除等上一版安卓功能继续保留。
+            应用内更新沿用设置页的「软件更新」功能，使用本 Release 的 `android-update.json` 与 APK；安卓应用版本保持 `0.8.0`，构建号保持 `versionCode 800005`。APK 文件名里的 `debug` 与 `-android` 是固定的发布契约；最近解析/下载队列记录删除等安卓功能继续保留。Windows 便携包独立使用 `0.8.2` 版本号。
 
             从旧版 debug 签名切换到固定签名时，首次可能需要先卸载旧版再安装一次（会清除本机历史记录）；
             此后同一签名的版本可在应用内覆盖安装。
