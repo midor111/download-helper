@@ -238,15 +238,21 @@ class FilePickerDialog(QDialog):
         self._update_summary()
 
     def _choose_folder(self) -> None:
-        from PySide6.QtWidgets import QFileDialog
-
+        # 非模态选择：不阻塞本窗口，也不弹系统模态目录框。
+        picker = getattr(self, "_folder_picker", None)
+        if picker is None:
+            picker = DirectoryPicker(self)
+            self._folder_picker = picker
         start = self.output_folder or str(Path.home() / "Downloads")
-        chosen = QFileDialog.getExistingDirectory(self, "选择输出目录", start)
-        if chosen:
-            self.output_folder = chosen
-            self.folder_label.setText(chosen)
-            save_last_folder(chosen)
-            self._update_summary()
+        picker.pick(start, self._folder_picked)
+
+    def _folder_picked(self, chosen: str) -> None:
+        if not chosen:
+            return
+        self.output_folder = chosen
+        self.folder_label.setText(chosen)
+        save_last_folder(chosen)
+        self._update_summary()
 
     def _update_summary(self) -> None:
         total_files = len(self.tree.files)
@@ -319,6 +325,79 @@ class ImagePicker:
         except (RuntimeError, AttributeError):
             paths = []
         on_done(paths[0] if paths else "")
+
+
+class DirectoryPicker:
+    """非模态目录选择器：选中目录时回调传入该路径；取消或关闭不触发回调。
+
+    为什么不用 `QFileDialog.getExistingDirectory` / `QFileDialog.exec()`：
+    静态取目录方法和 exec() 都是嵌套模态事件循环，主窗口选目录时界面会
+    「像死掉一样」（见 AGENTS.md 的模态禁令）。这里和 ImagePicker 一样，
+    创建非模态 QFileDialog，用 finished 信号把结果交回主线程。
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        self.parent = parent
+        self._dialog = None   # 保持引用，否则可能被 Python 回收后闪退
+        self._on_done = None
+
+    def pick(self, start: str, on_done) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        # 已有窗口正在等选择时先取消旧的选择，避免叠出多个框。
+        if self._dialog is not None:
+            self._dialog.reject()
+        dialog = QFileDialog(self.parent)
+        dialog.setWindowTitle("选择输出目录")
+        dialog.setOption(QFileDialog.Option.DontUseNativeDialog, True)
+        dialog.setOption(QFileDialog.Option.ShowDirsOnly, True)
+        dialog.setFileMode(QFileDialog.FileMode.Directory)
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
+        resolved = self._existing_start(start)
+        if resolved:
+            dialog.setDirectory(resolved)
+        self._dialog = dialog
+        self._on_done = on_done
+        dialog.finished.connect(self._on_finished)
+        dialog.show()
+
+    @staticmethod
+    def _existing_start(start: str) -> str:
+        """起始目录不存在时退到最近的已存在父目录，再退到下载/主目录。
+
+        否则 QFileDialog 会回落到进程当前工作目录（实测截图里显示仓库根），
+        用户点「选择输出目录」看到的不是自己的下载位置。
+        """
+        candidates = [start] if start else []
+        candidates += [str(Path.home() / "Downloads"), str(Path.home())]
+        for raw in candidates:
+            if not raw:
+                continue
+            path = Path(raw).expanduser()
+            while not path.is_dir() and path.parent != path:
+                path = path.parent
+            if path.is_dir():
+                return str(path)
+        return ""
+
+    def _on_finished(self, code: int) -> None:
+        dialog = self._dialog
+        self._dialog = None
+        callback, self._on_done = self._on_done, None
+        if dialog is None:
+            return
+        chosen = ""
+        try:
+            if code:
+                paths = [p for p in dialog.selectedFiles() if p]
+                if not paths:
+                    # 有些平台把当前目录视为选中项。
+                    paths = [dialog.directory().absolutePath()]
+                chosen = paths[0] if paths else ""
+        except (RuntimeError, AttributeError):
+            chosen = ""
+        if chosen and callback is not None:
+            callback(chosen)
 
 
 def _config_file() -> Path:

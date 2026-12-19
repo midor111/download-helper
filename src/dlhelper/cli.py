@@ -297,16 +297,23 @@ def cmd_tray(args: argparse.Namespace) -> int:
 
     def on_share(ref: object) -> None:
         print(f"[链接] {ref}")
+        # 用户在界面里选了新目录后，app.folder 已更新；不能继续用启动时的
+        # args.folder 旧值，否则刚选的目录会被悄悄覆盖。复制一份参数，
+        # 避免改动调用者共享的 argparse Namespace。
+        import copy
+
+        call_args = copy.copy(args)
+        call_args.folder = app.folder or args.folder
 
         def work() -> None:
             # on_status 在后台线程被调用，必须转回主线程再动 Qt 控件
             # （直接调会崩在 Qt 的线程检查上，打包后表现为闪退）。
             _handle_share_interactive(
                 ref,
-                args,
+                call_args,
                 # 显式注入选文件实现：flow 不再反向 import cli（那是循环依赖）。
                 # 这里用 cli 自己的 _choose_files，因为它还负责「没装 PySide6 就降级终端」。
-                choose=lambda tree, folder: _choose_files(tree, folder, args),
+                choose=lambda tree, folder: _choose_files(tree, folder, call_args),
                 on_folder_chosen=app.sync_folder,
                 # after() 是托盘已有的「转到主线程」通道，别新造一个
                 on_status=lambda text: app.after(lambda: app.set_status(text)),

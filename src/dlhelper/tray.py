@@ -473,10 +473,15 @@ class TrayApp(QObject):
         self.window.activateWindow()
 
     def sync_folder(self, folder: str) -> None:
-        """勾选窗口可能改了输出目录，这里同步回托盘并持久化。"""
+        """界面可能改了输出目录，这里同步回托盘并持久化。"""
         if folder and folder != self.folder:
             self.folder = folder
             save_last_folder(folder)
+            window = getattr(self, "window", None)
+            if window is not None:
+                refresh = getattr(window, "refresh_folder", None)
+                if refresh is not None:
+                    self.after(refresh)
 
     def _open_folder(self) -> None:
         from PySide6.QtGui import QDesktopServices

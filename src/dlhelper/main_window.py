@@ -127,17 +127,32 @@ class MainWindow(QWidget):
 
         root.addStretch(1)
 
-        # 底部
-        bottom = QHBoxLayout()
+        # 输出目录：显示当前目录 + 直接选择（非模态）
+        folder_row = QHBoxLayout()
+        folder_row.setSpacing(10)
+        folder_caption = QLabel("输出目录")
+        folder_caption.setObjectName("CaptionLabel")
+        folder_row.addWidget(folder_caption)
         self.folder_label = QLabel(self.tray_app.folder or "（下载器默认目录）")
         self.folder_label.setObjectName("HintLabel")
         self.folder_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        bottom.addWidget(self.folder_label, 1)
+        folder_row.addWidget(self.folder_label, 1)
+        self.choose_folder_button = QPushButton("选择输出目录…")
+        self.choose_folder_button.setToolTip("选择后续下载的输出目录")
+        self.choose_folder_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.choose_folder_button.clicked.connect(self._on_choose_folder)
+        folder_row.addWidget(self.choose_folder_button)
+        root.addLayout(folder_row)
+
+        # 底部
+        bottom = QHBoxLayout()
+        bottom.setSpacing(10)
 
         # 登录态是否配了，一眼可见：不用点开面板才知道
         self.baidu_state = QLabel()
         self.baidu_state.setObjectName("HintLabel")
         bottom.addWidget(self.baidu_state)
+        bottom.addStretch(1)
         self._refresh_baidu_state()
 
         hide_btn = QPushButton("收进托盘")
@@ -276,6 +291,26 @@ class MainWindow(QWidget):
 
     def _on_open_folder(self) -> None:
         self.tray_app._open_folder()
+
+    def _on_choose_folder(self) -> None:
+        """打开非模态目录选择器；选完写回配置并立刻刷新界面。"""
+        from .picker import DirectoryPicker
+
+        picker = getattr(self, "_folder_picker", None)
+        if picker is None:
+            picker = DirectoryPicker(self)
+            self._folder_picker = picker
+        picker.pick(self.tray_app.folder or "", self._on_folder_picked)
+
+    def _on_folder_picked(self, chosen: str) -> None:
+        if not chosen:
+            return
+        self.tray_app.sync_folder(chosen)
+        self.refresh_folder()
+        self.set_status(f"输出目录已设为：{chosen}")
+
+    def refresh_folder(self) -> None:
+        self.folder_label.setText(self.tray_app.folder or "（下载器默认目录）")
 
     # ---------- 显隐 ----------
 

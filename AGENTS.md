@@ -3,7 +3,7 @@
 六个网盘（夸克 / 百度 / UC / 蓝奏云 / 蓝奏云优享 / 小飞机盘）分享链接
 → Ghost Downloader 下载任务。托盘常驻 + 命令行两套入口；安卓轻壳见 `android/`。
 
-交差前：`uv run pytest tests -q`（当前以实际输出为准：**563 passed**；部分环境有 4 skipped）。
+交差前：`uv run pytest tests -q`（当前以实际输出为准：**578 passed**；部分环境有 4 skipped）。
 判据用 passed/failed 计数，**不要用进程退出码**（Qt 在 Windows 上不可靠）；
 数字漂移时以实际输出为准并顺手改这一行。
 
