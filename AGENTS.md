@@ -3,7 +3,7 @@
 六个网盘（夸克 / 百度 / UC / 蓝奏云 / 蓝奏云优享 / 小飞机盘）分享链接
 → Ghost Downloader 下载任务。托盘常驻 + 命令行两套入口；代码按平台分为 `win64/`、`android/`，两端共用的解析层在 `shared/dlhelper/`。
 
-交差前：`uv run pytest win64/tests -q`（或 `uv run pytest -q`；当前以实际输出为准：**590 passed**；部分环境有 4 skipped）。
+交差前：`uv run pytest win64/tests -q`（或 `uv run pytest -q`；当前以实际输出为准：**593 passed**；部分环境有 4 skipped）。
 判据用 passed/failed 计数，**不要用进程退出码**（Qt 在 Windows 上不可靠）；
 数字漂移时以实际输出为准并顺手改这一行。
 
@@ -51,6 +51,7 @@
   （rapidocr/cv2/onnxruntime 不再引入）；新模块漏 hiddenimports 不报错只缺功能；交付前比对产物时间。详见 `docs/packaging.md`。
 - **安卓**：`chaquopy.sourceSets` 的 `srcDir` 必须用仓库根绝对路径（相对路径会指到不存在的 android/src）；
   构建用 PowerShell 7（`pwsh -File android/build_apk.ps1`）；每次构建会自动同步 `dist-android/`，两处哈希必须一致；
+  Chaquopy 资产由 `android/prune_python_assets.py` 挂在 Gradle 生成任务 `doLast` 上裁剪，不要直接改 `build/python/assets`；
   设计 token/组件只在 `ViewKit.kt`/`Widgets.kt`；单文件 ≤20KB。状态见 `docs/android-status.md`。
 
 ## 改代码前

@@ -22,6 +22,17 @@ if (-not (Test-Path $env:ANDROID_HOME)) {
     throw "找不到 Android SDK：$($env:ANDROID_HOME)（先跑 android/setup_sdk.ps1）"
 }
 
+# 旧增量缓存里的打包中间产物（packaged_manifests / compressed_assets / mergeDebugAssets）
+# 会让 AndroidManifest 与部分未压缩资源带着几 MB 的 4K 对齐补零（实测 +3.4 MB）。每次构建前
+# 清掉这些纯派生的 debug 中间目录与旧 APK，让 assembleDebug 重新合并/压缩/对齐，产物可复现。
+$Intermediates = Join-Path $Repo "android\app\build\intermediates"
+foreach ($Rel in @("compressed_assets\debug", "assets\debug", "packaged_manifests\debug", "packaged_manifests\debugAndroidTest")) {
+    $Stale = Join-Path $Intermediates $Rel
+    if (Test-Path -LiteralPath $Stale) { Remove-Item -LiteralPath $Stale -Recurse -Force }
+}
+$OldApk = Join-Path $Repo "android\app\build\outputs\apk\debug\app-debug.apk"
+if (Test-Path -LiteralPath $OldApk) { Remove-Item -LiteralPath $OldApk -Force }
+
 Push-Location (Join-Path $Repo "android")
 try {
     & $Gradle --no-daemon --console=plain assembleDebug

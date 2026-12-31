@@ -59,7 +59,7 @@ class SettingsPage(private val a: MainActivity) {
     private lateinit var testBtn: PillButton
     private lateinit var baiduBadge: TextView
     private lateinit var baiduValue: TextView
-    private lateinit var clipSwitch: androidx.appcompat.widget.SwitchCompat
+    private lateinit var clipSwitch: android.widget.Switch
     private var editing = false
     private val updateCard = UpdateCard(a)
 
@@ -259,7 +259,7 @@ class SettingsPage(private val a: MainActivity) {
 
     private fun buildAutoCard(): View = a.card {
         addView(a.textView("自动处理", 14.5f, Palette.INK, 700, 0.01f))
-        clipSwitch = androidx.appcompat.widget.SwitchCompat(a).apply {
+        clipSwitch = android.widget.Switch(a).apply {
             isChecked = ClipWatcher.isEnabled(a)
             layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = a.dp(10) }
             setOnCheckedChangeListener { _, checked ->
@@ -277,7 +277,7 @@ class SettingsPage(private val a: MainActivity) {
     }
 
     private fun enabledSwitch(): View {
-        val sw = androidx.appcompat.widget.SwitchCompat(a).apply {
+        val sw = android.widget.Switch(a).apply {
             isChecked = true
             isEnabled = false
             alpha = 1f

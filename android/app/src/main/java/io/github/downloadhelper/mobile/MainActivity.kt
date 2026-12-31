@@ -9,13 +9,13 @@ import android.os.SystemClock
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.ComponentActivity
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** 主界面：收件台 / 队列 / 设置 + 文件选择、扫码、百度登录子页；下载交给 GD。 */
-class MainActivity : AppCompatActivity() {
+class MainActivity : ComponentActivity() {
 
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var container: FrameLayout

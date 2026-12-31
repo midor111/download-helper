@@ -11,7 +11,6 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.appcompat.widget.SwitchCompat
 
 /** 顶部圆角、底部平直的“纸张”底。 */
 internal fun Context.sheetBg(): GradientDrawable = GradientDrawable().apply {

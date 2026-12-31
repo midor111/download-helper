@@ -8,9 +8,9 @@ from pathlib import Path
 
 # 每次升级只需移动这个版本；旧版 tag（如 v0.7.0-android.3）只作为历史记录，不能再用于新构建。
 BASE_VERSION = (0, 8, 0)
-BASE_ANDROID_REVISION = 5
+BASE_ANDROID_REVISION = 6
 # Windows portable 包有自己的版本号；只有发布 Windows 包时才递增，不受安卓修订号影响。
-WINDOWS_VERSION = "0.8.2"
+WINDOWS_VERSION = "0.8.3"
 
 
 def version_code(major: int, minor: int, patch: int, revision: int) -> int:

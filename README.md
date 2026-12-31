@@ -27,7 +27,7 @@ uv run dl-helper ls "分享链接"         # 命令行版，等同 dl-helper.exe
 ### 为什么发布的是 zip 而不是单个 exe
 
 PyInstaller 的**目录模式**：exe 只有约 5.4 MB，真正的运行库在旁边的 `_internal/` 里
-（当前产物：托盘版整目录约 141 MB、命令行版约 26 MB）。
+（当前产物：托盘版整目录约 141 MB、命令行版约 26 MB；签名改为纯 Python AES 后不再打包 Crypto）。
 所以发布的 zip 需要**整个文件夹一起解压**，只拿 exe 出来是跑不起来的。
 
 之所以不做成单文件 exe，是实测过代价：
@@ -60,7 +60,7 @@ PyInstaller 的**目录模式**：exe 只有约 5.4 MB，真正的运行库在�
 
 | 项 | 值 |
 |---|---|
-| 产物 | `dist-android/DLHelper-0.8.0-arm64.apk`（约 31 MB；每次构建自动同步）|
+| 产物 | `dist-android/DLHelper-0.8.0-arm64.apk`（约 24.6 MiB；每次构建自动同步）|
 | 架构 | 仅 arm64-v8a，Android 8.0+（minSdk 26）|
 | 分工 | 手机只做「解析 → 取直链」，**下载仍交给 Ghost Downloader 安卓版** |
 | 推送方式 | 优先走 GD 的浏览器桥接 WebSocket（能带请求头，百度直链也能下）；连不上则退回系统分享 |
@@ -272,7 +272,7 @@ ghd 的并发上限、默认下载目录直接从 Ghost Downloader 的
 ## 开发
 
 ```powershell
-uv run pytest win64/tests -q               # 单元测试（590 项，离线）
+uv run pytest win64/tests -q               # 单元测试（593 项，离线）
 uv run python win64/tools/verify/verify_m1.py    # 联网：验证直链可下载
 ```
 
@@ -301,7 +301,7 @@ win64/                     Windows 桌面端
 android/                   安卓工程（Kotlin + Chaquopy）
   app/src/                 Kotlin 源码与资源
   python/dlhelper/         mobile.py：Kotlin↔Python JSON 桥入口
-  build_apk.ps1 jvm_test.ps1 README.md
+  build_apk.ps1 prune_python_assets.py jvm_test.ps1 README.md
 .github/                   CI 工作流（release 同时构建 Android 与 Windows）
 tools/release/             两端共用的版本规则与安卓更新清单工具（CI/Gradle 调用）
 pyproject.toml uv.lock     包配置与锁文件（hatch 包根 = shared/dlhelper）

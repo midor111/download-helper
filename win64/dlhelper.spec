@@ -90,12 +90,6 @@ hiddenimports = [
     "dlhelper.adapters.netdisk.feijipan",
     "dlhelper.core.signing",
     "dlhelper.core.netdisks",
-    "Crypto",
-    "Crypto.Cipher",
-    "Crypto.Cipher.AES",
-    "Crypto.Util",
-    "Crypto.Util.Padding",
-    "Crypto.Random",
     "dlhelper.ui",
     "dlhelper.ui.choose",
 ]
@@ -154,16 +148,8 @@ excludes = [
     "PySide6.QtSpatialAudio",
     "PySide6.QtTextToSpeech",
     "PySide6.QtUiTools",
-    # 本项目只用 AES（core/signing.py）；其余算法子包不打包（Crypto.Random 被 AES 内部引用，保留）。
-    "Crypto.PublicKey",
-    "Crypto.Hash",
-    "Crypto.Protocol",
-    "Crypto.Signature",
-    "Crypto.IO",
-    "Crypto.SelfTest",
-    "Crypto.Math",
-    "Crypto.Util._raw_api",
     "cv2.videoio_registry",
+    "Crypto",
 ]
 
 # 只保留真正需要的二进制关键字（GUI 与 CLI 共用）。
@@ -210,16 +196,6 @@ def _prune(analysis, drop_keywords, *, keep_qt_platform=False) -> None:
     analysis.binaries = [
         entry for entry in analysis.binaries
         if not any(key in (entry[0] or "").replace("\\", "/").lower() for key in keywords)
-    ]
-    # Crypto 只用 AES/ECB + Padding：只留这套算法需要的扩展（搜过实测可跑通签名）。
-    keep_crypto = (
-        "cipher/_raw_aes.", "cipher/_raw_aesni.", "cipher/_raw_ecb.", "cipher/_raw_cbc.",
-        "util/_cpuid_c.", "util/_strxor.", "util/_base64.",
-    )
-    analysis.binaries = [
-        e for e in analysis.binaries
-        if "crypto/" not in (e[0] or "").replace(chr(92), "/").lower()
-        or any(k in (e[0] or "").replace(chr(92), "/").lower() for k in keep_crypto)
     ]
     kept_datas = []
     for entry in analysis.datas:

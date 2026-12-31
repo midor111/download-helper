@@ -315,9 +315,9 @@ jobs:
 
             | 文件 | 平台 | 用途 |
             |---|---|---|
-            | `DLHelper-android-arm64-debug.apk` | 安卓 0.8.0（`versionCode 800005`）· arm64 / 8.0+ | 手机上解析分享链接，推给 GD 安卓版下载 |
-            | `DownloadHelper-${{ env.VERSION }}-win64-portable.zip` | Windows 0.8.2 · portable | **桌面日常使用**，托盘常驻，解压后双击 exe |
-            | `dl-helper-${{ env.VERSION }}-win64-portable.zip` | Windows 0.8.2 · portable | 命令行，给脚本 / 批处理用 |
+            | `DLHelper-android-arm64-debug.apk` | 安卓 0.8.0（`versionCode 800006`）· arm64 / 8.0+ | 手机上解析分享链接，推给 GD 安卓版下载 |
+            | `DownloadHelper-${{ env.VERSION }}-win64-portable.zip` | Windows 0.8.3 · portable | **桌面日常使用**，托盘常驻，解压后双击 exe |
+            | `dl-helper-${{ env.VERSION }}-win64-portable.zip` | Windows 0.8.3 · portable | 命令行，给脚本 / 批处理用 |
 
             应用内更新请使用同一 Release 中的 `android-update.json` 与 `DLHelper-android-arm64-debug.apk`。
 
@@ -328,10 +328,12 @@ jobs:
 
             ### 本版变更
 
-            - **Windows 选定输出目录**：主窗口显示当前「输出目录」并提供「选择输出目录…」按钮；文件勾选窗口的「更改…」共用非模态目录选择器。选定后保存并用于后续下载，取消保留原目录。请使用本次新构建的 Windows 包覆盖旧版解压出的目录。
-            - **命令行托盘入口**：提交时使用界面最新选定的输出目录，后台更新标签通过主线程刷新。
+            - **Windows 体积与启动**：重写 PyInstaller 配置并重建：CLI 包 93→25.9 MB（−72%），托盘包 158→141.2 MB；`dl-helper --help` 与 `import dlhelper.cli` 提速约 2–4 倍（GUI 启动基本持平）。
+            - **两端去 pycryptodome**：签名改为 `core/signing.py` 内的纯 Python AES-128/ECB，产物不再带 Crypto。
+            - **Android 瘦身**：Chaquopy 资产按可达性裁剪、移除 appcompat/material 依赖、`mobile.py` 延迟导入；APK 32.66→**25.77 MB（−21.1%）**，Android `versionCode 800006`。
+            - **Windows 选定输出目录**（上一版 0.8.2 已包含，本版保留）：主窗口显示当前「输出目录」并提供「选择输出目录…」按钮；文件勾选窗口的「更改…」共用非模态目录选择器。
 
-            应用内更新沿用设置页的「软件更新」功能，使用本 Release 的 `android-update.json` 与 APK；安卓应用版本保持 `0.8.0`，构建号保持 `versionCode 800005`。APK 文件名里的 `debug` 与 `-android` 是固定的发布契约；最近解析/下载队列记录删除等安卓功能继续保留。Windows 便携包独立使用 `0.8.2` 版本号。
+            应用内更新沿用设置页的「软件更新」功能，使用本 Release 的 `android-update.json` 与 APK；安卓应用版本保持 `0.8.0`，构建号保持 `versionCode 800006`。APK 文件名里的 `debug` 与 `-android` 是固定的发布契约；最近解析/下载队列记录删除等安卓功能继续保留。Windows 便携包独立使用 `0.8.3` 版本号。
 
             从旧版 debug 签名切换到固定签名时，首次可能需要先卸载旧版再安装一次（会清除本机历史记录）；
             此后同一签名的版本可在应用内覆盖安装。

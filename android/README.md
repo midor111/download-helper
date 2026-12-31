@@ -23,6 +23,7 @@ dist-android/DLHelper-0.8.0-arm64.apk   # 直接装这个；它与 android/app/b
 > 注意：构建脚本 (`android/build_apk.ps1`) 每次都会把新包同步到 `dist-android/`，
 > 两处 SHA256 一致（有测试 `test_dist_apk_is_synced_with_build_output` 兜底）。
 > 2026-12-14 曾因为只有 build 目录在更新、分发包停在旧版，真机装到的还是旧界面。
+> 当前包约 **24.6 MiB（25,766,051 字节）**（2026-12-31 优化后；此前 31.1 MiB）。
 
 - 只支持 **arm64** 设备（Chaquopy 3.12 只出 64 位），最低 **Android 8.0**（minSdk 26）
 - 本地 `build_apk.ps1` 产物是 **debug 签名**；正式发布工作流使用固定签名密钥，更新才可覆盖安装
@@ -101,7 +102,7 @@ pwsh -NoProfile -File tools/release/setup_android_signing.ps1
 它不会把私钥写进仓库。**请把密钥库与口令备份到密码管理器**；以后所有正式版都必须用同一把发布密钥，丢了无法覆盖升级。
 已有密钥库时加 `-ReuseExisting` 只上传现有材料，不重新生成。
 
-`tools/release/android_version.py` 管理安卓 `versionCode`（`800005`）与独立的 Windows 发布版本（`0.8.2`）；发版时按 Windows 版本打 tag，例如 `v0.8.2`。工作流用 `android_version.py --windows-version` 生成 Windows portable 包名；安卓 `BASE_ANDROID_REVISION` 递增不改变 Windows 版本。工作流会按 `tools/release/android_manifest.py` 从最终 APK 生成并回验 `android-update.json`，与固定文件名的 APK、Windows 包一起发布。
+`tools/release/android_version.py` 管理安卓 `versionCode`（`800006`）与独立的 Windows 发布版本（`0.8.3`）；发版时按 Windows 版本打 tag，例如 `v0.8.3`。工作流用 `android_version.py --windows-version` 生成 Windows portable 包名；安卓 `BASE_ANDROID_REVISION` 递增不改变 Windows 版本。工作流会按 `tools/release/android_manifest.py` 从最终 APK 生成并回验 `android-update.json`，与固定文件名的 APK、Windows 包一起发布。
 
 ## 构建
 
@@ -111,6 +112,13 @@ pwsh -File android/build_apk.ps1
 
 依赖：JDK 17、Android SDK（`android-sdk/`）、Gradle 8.13（`build/gradle/`）。
 Python 3.12 用于 Chaquopy 的跨语言编译与 pip 安装。
+
+构建流程（`build_apk.ps1` 与直接 `gradle assembleDebug` 都会执行）：Chaquopy 生成 `.imy` 资产 →
+`android/prune_python_assets.py` 挂在生成任务的 `doLast` 上自动裁剪（只留从 Android 入口静态可达的 stdlib /
+依赖；删 `android/app/build/python` 后 Gradle 会重新生成，裁剪是可逆的）→ merge / compress / package。
+`build_apk.ps1` 还会先清掉 debug 的打包中间产物，避免旧增量缓存把 4K 对齐补零带进 APK（实测多 3.4 MB）。
+依赖里已去掉 `appcompat` / `material`（界面是纯自绘 View，只用 `androidx.activity` 的 `ComponentActivity` 提供
+`registerForActivityResult`）与 `pycryptodome`（签名改为 `shared/dlhelper/core/signing.py` 的纯 Python AES）。
 
 离线行为测试（需要本机 Gradle 缓存里的 Kotlin 编译器与 JUnit；不把第三方 jar 入库）：
 

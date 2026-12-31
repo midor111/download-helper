@@ -93,7 +93,7 @@ chaquopy {
         }
         pip {
             install("httpx")
-            install("pycryptodome")
+            // pycryptodome 已由 shared/dlhelper/core/signing.py 纯 Python AES 取代（Windows/Android 共用）。
         }
     }
     sourceSets {
@@ -111,10 +111,43 @@ chaquopy {
     }
 }
 
+// Chaquopy 生成的 .imy 含整套 CPython stdlib 与未用的传递依赖；生成后立即裁剪，
+// 让 mergeDebugAssets 拷入的是裁剪过的归档（直接 gradle assembleDebug 与 build_apk.ps1 都生效）。
+// 挂在各生成任务的 doLast 上：裁剪发生在该任务输出快照之前，后续 merge 一定看到裁剪后的文件。
+// 脚本只保留从 Android 入口静态可达的模块，细节见 android/prune_python_assets.py。
+val repoRootForPython = rootProject.projectDir.parentFile
+val pruneScript = repoRootForPython.resolve("android/prune_python_assets.py")
+fun pruneChaquopyStage(stage: String) {
+    val proc = providers.exec {
+        commandLine(pythonForVersion, pruneScript.absolutePath, repoRootForPython.absolutePath, stage)
+        isIgnoreExitValue = true
+    }
+    val exit = proc.result.get().exitValue
+    val out = proc.standardOutput.asText.get().trim()
+    if (out.isNotEmpty()) logger.info(out)
+    val err = proc.standardError.asText.get().trim()
+    if (err.isNotEmpty()) logger.warn(err)
+    if (exit != 0) error("裁剪 Chaquopy 资产失败（" + stage + "，exit " + exit.toString() + "）")
+}
+tasks.matching { it.name.startsWith("generate") && it.name.endsWith("PythonMiscAssets") }.configureEach {
+    doLast { pruneChaquopyStage("misc") }
+}
+tasks.matching { it.name.startsWith("generate") && it.name.endsWith("PythonRequirementsAssets") }.configureEach {
+    doLast { pruneChaquopyStage("requirements") }
+}
+tasks.matching { it.name.startsWith("generate") && it.name.endsWith("PythonBuildAssets") }.configureEach {
+    doLast { pruneChaquopyStage("build") }
+}
+
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("com.google.android.material:material:1.12.0")
+    // 页面是纯自绘 View；原先引入 appcompat/material 只为 AppCompatActivity + SwitchCompat + 主题，
+    // 换成 ComponentActivity + 原生 Switch + 系统 Material 主题后，省掉整套 Material 资源与 dex 类。
+    implementation("androidx.activity:activity:1.8.0")
+    // activity 1.8.0 传递依赖 profileinstaller 1.3.0；显式保持 1.3.1（与去掉 appcompat 前解析到的版本一致）。
+    implementation("androidx.profileinstaller:profileinstaller:1.3.1")
+    // 原先由 appcompat 顺带把 collection 升到 1.1.0；去掉后显式保留 1.1.0，避免解析退回更旧的 1.0.0。
+    implementation("androidx.collection:collection:1.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     // 与 Ghost Downloader 的浏览器桥接通信（WebSocket）。版本与 GD 自身依赖对齐。
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
@@ -124,6 +157,8 @@ dependencies {
     implementation("androidx.camera:camera-core:$camerax")
     implementation("androidx.camera:camera-camera2:$camerax")
     implementation("androidx.camera:camera-lifecycle:$camerax")
-    implementation("androidx.camera:camera-view:$camerax")
+    // camera-view 的 POM 声明了 appcompat，但它的类（PreviewView 等）不引用 AppCompat；
+    // 已去掉 appcompat/material，这里排除以免把整套 AppCompat 又拖回来。
+    implementation("androidx.camera:camera-view:$camerax") { exclude(group = "androidx.appcompat") }
     implementation("com.google.zxing:core:3.5.3")
 }

@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布（2026-12-19）：仓库目录重组与 Windows 端极限优化
+## 0.8.3（未发布）：仓库目录重组、Windows 与 Android 端优化
 
 **按平台拆分代码并完成分层梳理，行为与入口保持不变。**
 
@@ -16,14 +16,24 @@
 
 - **代码**：26 个顶层别名压成 3 行 `sys.modules` 垫片；`models/netdisks/extract/theme/downloader` 去 dataclass 改手写 `__slots__`，正则预编译缓存；清理 57 个源文件的冗余 docstring、注释与空行，`tray.py`、`tray_main.py`、`cli/*`、`ui/*`、`infra/*` 重写压缩（保留测试断言的符号与文案）。`win64/dlhelper` + `shared/dlhelper` + `win64/tray_main.py` 约 9,593 → **5,895 行**（约 −38.5%，未严格减半）。
 - **启动（延迟导入，中位数）**：`QuarkClient` 经 `__getattr__` 懒加载；登录面板、勾选器、主题只在打开时导入；`load/save_last_folder` 移入轻量 `infra/config.py`；网盘注册延迟到托盘分支。`import dlhelper.cli` 105 → **24.9 ms**（约 4.2×）；打包 `dl-helper --help` 181 → **82.8 ms**（约 2.2×）；打包 `DownloadHelper --cli --help` 186 → **149.9 ms**；源码 `main.py --help` 141 → **76.0 ms**。托盘 GUI 约 212 → **211 ms**（基本持平；`PySide6/shiboken6` 导入约 110 ms、纯 Python 空进程约 33 ms，80 倍不可达）。
-- **体积（重写 `win64/dlhelper.spec` 并重建 dist）**：CLI 包剔除 `PySide6/shiboken6/PIL/tesserocr/zxingcpp/tessdata/Qt 插件/qrcode`，`Crypto` 只留 AES 所需 7 个扩展，`dist/dl-helper` 93 → **26.1 MB（−72%）**。GUI 包剔除未用 Qt 插件（tls、networkinformation、generic、platforminputcontexts、qsvg/qgif/qtiff 等）与 `PIL` 的 `_avif/_imagingft/_imagingcms/_imagingtk`，`Crypto` 同样只留 AES 扩展，`optimize=2`；`dist/DownloadHelper` 158 → **141.4 MB（−10.5%）**（`tesserocr.libs` 约 56 MB 为 OCR 必需，Qt 主 DLL 约 48 MB 保留）。
-- **验证**：`pytest win64/tests -q` → **590 passed**（最终源码与构建后）；`DownloadHelper.exe --cli doctor` 全部 `[OK]`（二维码实测解出、OCR、下载器、6 个网盘）；`dl-helper --help` 正常、`ls` 百度分支返回 `mis_105`。新增基准脚本 `win64/tools/bench/bench_startup.py`，README 过时包体数字已更新。
-- **未验证**：GUI 仅 offscreen/单元/打包 smoke，未做真实桌面人工视觉验收；安卓端本次未改（下一步）。
+- **体积（重写 `win64/dlhelper.spec` 并重建 dist）**：CLI 包剔除 `PySide6/shiboken6/PIL/tesserocr/zxingcpp/tessdata/Qt 插件/qrcode`，`dist/dl-helper` 93 → **25.9 MB（−72%）**；后来签名改为纯 Python AES，`Crypto` 全部不再打包。GUI 包剔除未用 Qt 插件（tls、networkinformation、generic、platforminputcontexts、qsvg/qgif/qtiff 等）与 `PIL` 的 `_avif/_imagingft/_imagingcms/_imagingtk`，`optimize=2`；`dist/DownloadHelper` 158 → **141.2 MB（−10.6%）**（`tesserocr.libs` 约 56 MB 为 OCR 必需，Qt 主 DLL 约 48 MB 保留）。
+- **验证**：`pytest win64/tests -q` → **593 passed**（最终源码与构建后）；`DownloadHelper.exe --cli doctor` 全部 `[OK]`（二维码实测解出、OCR、下载器、6 个网盘）；`dl-helper --help` 正常、`ls` 百度分支返回 `mis_105`。新增基准脚本 `win64/tools/bench/bench_startup.py`，README 过时包体数字已更新。
+- **未验证**：GUI 仅 offscreen/单元/打包 smoke，未做真实桌面人工视觉验收。
+
+
+### Android 端优化（同日）
+
+- **纯 Python AES 取代 pycryptodome**：`core/signing.py` 内含 AES-128/ECB + PKCS7（与原库逐字节一致，`test_aes.py` 固定向量），`pyproject.toml`/`uv.lock` 移除依赖，Windows spec 与 Android pip 都不再打包 Crypto。
+- **Chaquopy 资产裁剪**：新增 `android/prune_python_assets.py`，挂在 Gradle 的 Python 资产生成任务 `doLast` 上，Gradle `assembleDebug` 与 `build_apk.ps1` 自动生效。只保留从 Android 入口静态可达的 stdlib（含 site/encodings/re 依赖的模块）与 arm64 原生扩展；`requirements-common.imy` 去掉 Crypto、anyio、typing_extensions；同步更新 `build.json` 的 SHA-1。stdlib-common 4.33→**3.46 MB**、stdlib-arm64 1.50→**1.33 MB**、requirements-common 2.87→**0.62 MB**。
+- **去掉 appcompat / material 依赖**：`AppCompatActivity`→`ComponentActivity`（`androidx.activity`），`SwitchCompat`→系统 `Switch`，主题改 `android:Theme.Material.Light.NoActionBar`；排除 camera-view 的 appcompat 传递依赖。dex 9.03→**3.64 MB（压缩）**，`resources.arsc` 1.03→**0.06 MB**。
+- **`mobile.py` 瘦身与延迟导入**：重依赖（adapters/app/extract）移到函数内；`ping()` 不再注册网盘、不加载 httpx。宿主机实测 `from dlhelper import mobile` 冷导入 54→**20 ms**，`ping()` 注册耗时 12 ms→**约 0**（真机冷启动未测）。
+- **APK 打包**：`build_apk.ps1` 构建前清掉 debug 中间产物，避免旧增量缓存带入 3.4 MB 对齐补零。APK 32,659,571→**25,766,051 字节（24.6 MiB，−21.1%）**；`dist-android` 与 build 输出 SHA-256 一致；apksigner 通过；权限仍仅 INTERNET+CAMERA+REQUEST_INSTALL_PACKAGES；versionCode 升到 **800006**（应用内更新要求比 800005 高）。
+- **验证**：`pytest win64/tests -q` → **593 passed**；`android/jvm_test.ps1` → **27 tests OK**；APK 内 `build.json` SHA-1 与包内 `.imy` 逐项一致。**未验证**：无真机/模拟器，Python 3.12 在 Android 上实际 import/解析/签名与原生 Switch 外观未跑过（仅静态可达性分析 + 宿主机测试）。
 
 ## 0.8.2（2026-12-19）
 
 **Windows 托盘主窗口支持选定输出目录；文件勾选窗口共用非模态选择器。**
-安卓应用版本与构建号保持 `0.8.0` / `versionCode 800005`，本次不改安卓功能。
+安卓应用版本与构建号保持 `0.8.0` / `versionCode 800006`，本次不改安卓功能。
 
 ### 新增
 
@@ -212,56 +222,3 @@
 - 蓝奏云 / 优享 / 小飞机盘已实现且能连通服务端，尚未用真实分享跑通完整下载。
   详见 `docs/decisions-netdisks.md` 的「已知未验证项」。
 
-## 0.5.0
-
-**包体砍掉 43%，架构重写成分层，图片识别换成二维码优先。**
-托盘包 269.6 → **154.1 MB**，命令行包 116.3 → **89.4 MB**。
-
-### 变更（用户能感知的）
-
-- **体积大幅下降**：OCR 栈从 `rapidocr + cv2 + onnxruntime`（189 MB）
-  换成 `zxing-cpp + tesserocr`（13 MB）。二维码解码还快了 3~4 倍，
-  缩小到 180×162 的截图仍能解。
-- **托盘包也能当命令行用**：`DownloadHelper.exe --cli <子命令>` 具备完整
-  CLI 能力（两个网盘分支、doctor 自检都已验证）。
-  仍保留独立的 `dl-helper` 轻量包（89.4 MB），命令行用户不必下 154 MB 的托盘包。
-- **启动更快**：不再加载 onnxruntime（原来 import 要 960ms）。
-
-### 修复
-
-- **打包产物里 27.6 MB 的垃圾**：spec 的 `excludes` 对 DLL 完全无效，
-  `QtQuick/QtQml/QtPdf` 一个没少，还带着 99 个 .qm 翻译文件。
-  改用 `_prune()` 的关键字表剔除，两个入口都生效。
-- **`--cli` 输出与提示符错位**：`console=False` 打包时 Windows 不等待
-  GUI 子系统进程，提示符先返回、输出后到。改成 `console=True`，
-  托盘模式启动时 `ShowWindow(SW_HIDE)` + `FreeConsole()` 脱离。
-- **测试会污染开发机**：`test_login.py` 走成功路径时真的执行了
-  `setx DLHELPER_BAIDU_BDUSS fakebduss`，把百度登录态永久改掉。
-  现在用 autouse fixture 拦死，并加了 `tests/conftest.py` 全局隔离。
-
-### 重构（内部）
-
-- 按 Ports & Adapters 分层：`core ← ports ← app ← adapters / ui / cli`。
-  消除 4 处真实反向依赖（`flow → cli`、`main_window ↔ tray` 环、
-  `downloader → QuarkClient`、`app → adapters`），由 `tests/test_layering.py`
-  用 AST 解析强制，规则不再只写在文档里。
-- 加网盘从「改 `client_factory` 的 if/else」变成
-  「写一个 `ProviderFactory` + 注册一行」。
-- 旧模块路径（`models` / `errors` / `client_factory` / `flow`）保留为转发垫片。
-
-### 自检
-
-- `doctor` 的二维码项改成**当场生成一张码再解它**，不再是「模块在就算 OK」。
-  （原来查 `tests/assets/qr_quark.png`，打包后那个路径不存在，
-  永远报「无夹具」，等于没验证。）
-- release.yml 增加产物断言：不许残留 cv2/onnxruntime/numpy，
-  必须有 zxing-cpp/tesserocr/tessdata，且 doctor 必须真的解出码。
-
-### 文档
-
-- `docs/decisions-packaging.md` / `docs/decisions-architecture.md`：
-  拆分并记录本轮全部实测事实（F1~F14）与决策（D1~D11）。
-- AGENTS.md 从 161 行压到 115 行，长段细节挪进 `docs/`。
-
-
-更早的版本（0.3.6 及以前）见 [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md)。

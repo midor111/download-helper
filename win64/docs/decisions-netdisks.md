@@ -46,8 +46,10 @@ _CIPHER_KEY_IZ = "1uQFS3sNeHd/bCrmrQpflXREAxt0Hn0Ob9v317QirZM="  → lanZouY-dis
 1. 抄错 Base64 里的一位，解出来仍是**合法的 16 字节密钥**，不会报错，
    只是所有签名都不对（接口回 400）。所以必须有测试断言明文，
    否则「跑起来不报错」会被误认为「实现对了」。
-2. 不在模块导入时解：`pycryptodome` 缺失时，失败要发生在**真正用到签名的
-   那家网盘**上，而不是让整个 `dlhelper` 起不来。
+2. 不在模块导入时解：密钥只在**真正用到签名的
+   那家网盘**首次调用时解，而不是让整个 `dlhelper` 起不来。
+   早期用 `pycryptodome`，依赖缺失时就会在这里才失败；2026-12-31 起改为 `core/signing.py` 内的纯 Python
+   AES-128/ECB（同文件、无第三方依赖，便于 Android 裁剪掉 Crypto），语义与固定向量由 `win64/tests/test_aes.py` 钉住。
 
 ### F3. 蓝奏云的 `acw_sc__v2` 是重排 + 异或
 页面先回一个只有 JS 的挑战页，里面 `var arg1='...'`。

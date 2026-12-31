@@ -197,10 +197,17 @@ class TestRegistryDecouplesProvider:
         from dlhelper.adapters.netdisk import register_builtin_providers
         from dlhelper.ports.provider import registry
 
-        register_builtin_providers()
-        assert registry.find("https://pan.quark.cn/s/abc123") is not None
-        assert registry.find("https://pan.baidu.com/s/1abc") is not None
-        assert registry.find("https://example.com/nope") is None
+        # 用完还原：全局注册表被本用例填满后，后续依赖「注册表为空」的用例会随执行顺序时红时绿。
+        saved = list(registry._factories)
+        try:
+            register_builtin_providers()
+            assert registry.find("https://pan.quark.cn/s/abc123") is not None
+            assert registry.find("https://pan.baidu.com/s/1abc") is not None
+            assert registry.find("https://example.com/nope") is None
+        finally:
+            registry.clear()
+            for factory in saved:
+                registry.register(factory)
 
 
 class TestProviderPortShape:
