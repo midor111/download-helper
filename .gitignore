@@ -39,11 +39,11 @@ Thumbs.db
 
 # Typora 本地图片路径（随手截的图不入库，只放行明确要用的）
 *.png
-!docs/images/*.png
-!assets/*.png
-!assets/*/*.png
+!win64/docs/images/*.png
+!win64/assets/*.png
+!win64/assets/*/*.png
 # 测试夹具：测试要用它，没有它 CI 直接失败（本地能过是因为本地文件还在）
-!tests/assets/*.png
+!win64/tests/assets/*.png
 
 # 脚本调试留下的备份，不要入库
 *.bak

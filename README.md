@@ -1,6 +1,6 @@
 # Download Helper
 
-<img src="assets/icon_256.png" width="96" alt="Download Helper 图标">
+<img src="win64/assets/icon_256.png" width="96" alt="Download Helper 图标">
 
 把「网盘分享链接 → 文件下载完成」从五步手动操作压缩成一步。
 
@@ -20,13 +20,14 @@
 从源码运行时对应的两条命令：
 
 ```powershell
-uv run python tray_main.py            # 托盘版，等同 DownloadHelper.exe
+uv run python win64/tray_main.py       # 托盘版，等同 DownloadHelper.exe
 uv run dl-helper ls "分享链接"         # 命令行版，等同 dl-helper.exe
 ```
 
 ### 为什么发布的是 zip 而不是单个 exe
 
-PyInstaller 的**目录模式**：exe 只有 7.7 MB，真正的运行库在旁边的 `_internal/`（266 MB）里。
+PyInstaller 的**目录模式**：exe 只有约 5.4 MB，真正的运行库在旁边的 `_internal/` 里
+（当前产物：托盘版整目录约 141 MB、命令行版约 26 MB）。
 所以发布的 zip 需要**整个文件夹一起解压**，只拿 exe 出来是跑不起来的。
 
 之所以不做成单文件 exe，是实测过代价：
@@ -34,7 +35,7 @@ PyInstaller 的**目录模式**：exe 只有 7.7 MB，真正的运行库在旁�
 | 模式 | 首次启动 | 再次启动 | 说明 |
 |---|---|---|---|
 | 目录模式（当前） | 6.6 s | 0.2 s | 直接读文件（首次含 Windows 预读，偏慢） |
-| 单文件 exe | **12.4 s** | 1.5 s | 每次都要把 266 MB 解压到 `%TEMP%` |
+| 单文件 exe | **12.4 s** | 1.5 s | 每次都要把全部运行库解压到 `%TEMP%` |
 
 单文件看起来省事，但托盘程序每次开机首启都要等十几秒解压，
 而且 `%TEMP%` 里会留一份副本。目录模式省这个开销，代价只是要解压一次文件夹。
@@ -43,15 +44,15 @@ PyInstaller 的**目录模式**：exe 只有 7.7 MB，真正的运行库在旁�
 
 界面风格对齐 Ghost Downloader（Fluent Design），配色取自其真实窗口的像素采样：
 
-![与 Ghost Downloader 对照](docs/images/compare_ui.png)
+![与 Ghost Downloader 对照](win64/docs/images/compare_ui.png)
 
 勾选窗口（默认全不选，避免误下）：
 
-![勾选窗口](docs/images/picker_empty.png)
+![勾选窗口](win64/docs/images/picker_empty.png)
 
 按类型过滤后「只选筛选结果」，底部统计与实际会下载的数量严格一致：
 
-![按类型过滤](docs/images/picker_filtered_mkv.png)
+![按类型过滤](win64/docs/images/picker_filtered_mkv.png)
 
 ## 手机版（安卓）
 
@@ -64,7 +65,7 @@ PyInstaller 的**目录模式**：exe 只有 7.7 MB，真正的运行库在旁�
 | 分工 | 手机只做「解析 → 取直链」，**下载仍交给 Ghost Downloader 安卓版** |
 | 推送方式 | 优先走 GD 的浏览器桥接 WebSocket（能带请求头，百度直链也能下）；连不上则退回系统分享 |
 
-解析代码直接挂载仓库里的 `src/`，**没有第二份实现**；界面是原生 Kotlin
+解析代码直接挂载仓库里的 `shared/dlhelper/` 与 `android/python/dlhelper/mobile.py`，**没有第二份实现**；界面是原生 Kotlin
 （PySide6 在 Android 上跑不起来）。
 
 构建：`pwsh -File android/build_apk.ps1`（构建完自动复制到 `dist-android/`，两处是同一份）。
@@ -72,7 +73,7 @@ PyInstaller 的**目录模式**：exe 只有 7.7 MB，真正的运行库在旁�
 > 手机版已做过离线、JVM 与 APK 构建验证；本地构建沿用 debug 签名。
 > 本次新增的删除记录、应用内检查更新/下载/系统安装流程**尚未在真机上验证**；
 > 正式 Release 的稳定签名需要仓库配置 Secrets（见 [android/README.md](android/README.md)）。
-> 详见 [docs/android-status.md](docs/android-status.md)。
+> 详见 [win64/docs/android-status.md](win64/docs/android-status.md)。
 
 ## 这个工具解决什么
 
@@ -144,7 +145,7 @@ uv pip install zxing-cpp tesserocr
 ```
 
 > 二维码用 `zxing-cpp`（1.2 MB），文字兜底用 `tesserocr`（tesseract 5.x 静态链接，自带 DLL）。
-> 中文语言包在 `assets/tessdata/`，随仓库提供，不需要另外装。
+> 中文语言包在 `win64/assets/tessdata/`，随仓库提供，不需要另外装。
 
 ## 使用
 
@@ -195,7 +196,7 @@ uv run dl-helper ls "https://pan.quark.cn/s/xxxx" --pwd abcd
 
 ```powershell
 uv pip install pyinstaller
-uv run pyinstaller dlhelper.spec --noconfirm --clean
+uv run pyinstaller win64/dlhelper.spec --noconfirm --clean
 ```
 
 产出：
@@ -271,39 +272,47 @@ ghd 的并发上限、默认下载目录直接从 Ghost Downloader 的
 ## 开发
 
 ```powershell
-uv run pytest tests -q                     # 单元测试（176 项，离线）
-uv run python tools/verify/verify_m1.py    # 联网：验证直链可下载
+uv run pytest win64/tests -q               # 单元测试（590 项，离线）
+uv run python win64/tools/verify/verify_m1.py    # 联网：验证直链可下载
 ```
 
 项目结构：
 
 ```
-src/dlhelper/
-  models.py          RemoteFile / ShareInfo / FileTree
-  errors.py          分层异常
-  quark.py           夸克解析：token → detail → preview/download
-  baidu.py           百度解析：wxlist → tplconfig → sharedownload
-  baidu_parse.py     百度的纯函数（seckey / sign / 链接解析）
-  baidu_transfer.py  百度转存 + filemetas 取链（大文件走这条）
-  client_factory.py  按链接选解析器
-  flow.py            解析 → 勾选 → 下载 的流程编排
-  ghd.py             Ghost Downloader 适配（含配置读取）
-  downloader.py      调度：账本去重、轮询、失败重推
-  extract.py         从文本/图片提取链接与提取码
-  qr.py              二维码解码（zxing-cpp，先于 OCR）
-  ocr.py             Tesseract 封装（文字兜底，找提取码）
-  picker.py          图形勾选窗口
-  cli_picker.py      终端勾选
-  tray.py            托盘与剪贴板监听
-  main_window.py     主窗口
-  cli.py             命令行入口（含 doctor 自检）
-docs/
-  architecture.md              结构、线程模型、模块职责
-  decisions-quark.md / decisions-baidu.md 实测事实
-tools/
-  probes/   接口行为探针（需联网）
-  verify/   端到端验证与截图
+shared/dlhelper/           两端共用的解析核心（唯一一份实现）
+  core/                    纯数据与异常（零依赖）
+  ports/                   Provider / DownloaderPort 等协议
+  adapters/netdisk/        六个网盘适配器与注册表
+  app/                     用例编排（parse_share / download_files）
+  quark.py baidu*.py       网盘客户端实现
+  extract.py ocr.py qr.py  文本/图片链接提取与识别
+  models.py errors.py credential_store.py  共享数据/错误/凭据
+win64/                     Windows 桌面端
+  dlhelper/                桌面实现（分层见 win64/docs/architecture.md）
+    ui/                    Qt 主窗口、勾选器、托盘、登录面板、主题
+    adapters/download/     ghd 与 downloader 调度
+    infra/                 config / task_runner / single_instance / console_bridge
+    cli/                   命令行入口（包，公开 API 在 dlhelper.cli）
+    app/flow.py            Windows 流程编排组合根
+    <顶层薄转发>.py         旧公开模块名到新分层模块的兼容别名
+  tray_main.py main.py     Windows 托盘与命令行入口
+  dlhelper.spec            PyInstaller 配置（源码根 shared + win64）
+  assets/ tests/ tools/ docs/   Windows 资源、测试、工具与文档
+android/                   安卓工程（Kotlin + Chaquopy）
+  app/src/                 Kotlin 源码与资源
+  python/dlhelper/         mobile.py：Kotlin↔Python JSON 桥入口
+  build_apk.ps1 jvm_test.ps1 README.md
+.github/                   CI 工作流（release 同时构建 Android 与 Windows）
+tools/release/             两端共用的版本规则与安卓更新清单工具（CI/Gradle 调用）
+pyproject.toml uv.lock     包配置与锁文件（hatch 包根 = shared/dlhelper）
 ```
+
+### 迁移说明（v0.8.2 之后）
+
+- 运行时 `dlhelper` 是一个合并包：`shared/dlhelper/__init__.py` 扩展 `__path__`，把 `win64/dlhelper/` 与 `android/python/dlhelper/` 纳入同一命名空间。
+- `win64/dlhelper/` 顶层的旧名模块（如 `tray.py`、`picker.py`）是 `sys.modules` 别名，指向 `ui/` 等真实分层实现；保留旧 `import dlhelper.tray` 调用兼容。
+- 新增代码请直接 import 分层路径（如 `dlhelper.ui.picker`、`dlhelper.adapters.download.downloader`、`dlhelper.infra.task_runner`）。
+- 安卓与 Windows 共用 `shared/dlhelper`：网盘解析、模型、端口、适配器、编排与输入解析只有一份，不复制实现。
 
 ## 已知限制
 
@@ -321,7 +330,7 @@ tools/
 
   **UC 已用真实分享端到端验证**（5 个文件 / 5.75GB，完整下载落盘且大小一致）。
   蓝奏云 / 蓝奏云优享 / 小飞机盘已实现解析与取直链且能连通服务端，
-  但尚未用真实分享跑通完整下载（见 `docs/decisions-netdisks.md` 的「已知未验证项」）。
+  但尚未用真实分享跑通完整下载（见 `win64/docs/decisions-netdisks.md` 的「已知未验证项」）。
 - **百度大文件需要配登录态**（见上面「百度网盘：什么时候需要配」）。不配只能下
   ≤ 约 48MB 的文件。
 - **百度免费账号下载很慢**：约 100–300 KB/s，建议并发 1、单次分片 ≤5MB。

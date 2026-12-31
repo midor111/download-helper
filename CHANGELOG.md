@@ -1,5 +1,25 @@
 # Changelog
 
+## 未发布（2026-12-19）：仓库目录重组与 Windows 端极限优化
+
+**按平台拆分代码并完成分层梳理，行为与入口保持不变。**
+
+- 顶层代码分为 `shared/dlhelper/`（两端共用的解析核心）、`win64/`（Windows 桌面端、入口、资源、测试、工具、文档）与 `android/`（Kotlin 工程 + `python/dlhelper/mobile.py` 桥入口）；`tools/release/` 保留为两端共用的发布工具。
+- `shared/dlhelper/`：`core/` 纯数据与异常、`ports/` 协议、`adapters/netdisk/` 网盘适配、`app/` 用例编排，以及共享顶层模块（`quark.py` `baidu*.py` `extract.py` `ocr.py` `qr.py` `models.py` `errors.py` `credential_store.py`）。
+- `win64/dlhelper/`：UI 移入 `ui/`、ghd 与下载调度移入 `adapters/download/`、配置/线程/单实例/控制台桥移入 `infra/`、CLI 合并为 `cli/` 包、`flow.py` 在 `app/`；旧顶层模块名保留为 `sys.modules` 别名（不是重复实现），兼容旧 import。
+- 运行时仍是同一个 `dlhelper` 合并命名空间（`shared/dlhelper/__init__.py` 扩展 `__path__`）。PyInstaller spec 在 `build/_merged/dlhelper` 合并两源根并避开同名别名覆盖；Android Gradle 的 Chaquopy `srcDirs` 同时挂载 `shared/` 与 `android/python/`。
+- 同步更新测试/工具/文档/CI 路径与 `.gitignore` 放行规则；新增 `win64/tests/test_project_layout.py` 守卫目录分区、共享实现唯一性与两端构建挂载；`test_layering.py` 适配双源根与新导入写法。
+
+### Windows 端极限优化：目标与实测
+
+目标是「代码量减半、体积减小、启动提速 80 倍」。实际：CLI 包 −72%，导入级/命令行启动提速约 1.9–4.2 倍，代码约 −38%，GUI 包 −10.5%，托盘 GUI 启动基本持平（瓶颈是 Qt/shiboken 导入）。
+
+- **代码**：26 个顶层别名压成 3 行 `sys.modules` 垫片；`models/netdisks/extract/theme/downloader` 去 dataclass 改手写 `__slots__`，正则预编译缓存；清理 57 个源文件的冗余 docstring、注释与空行，`tray.py`、`tray_main.py`、`cli/*`、`ui/*`、`infra/*` 重写压缩（保留测试断言的符号与文案）。`win64/dlhelper` + `shared/dlhelper` + `win64/tray_main.py` 约 9,593 → **5,895 行**（约 −38.5%，未严格减半）。
+- **启动（延迟导入，中位数）**：`QuarkClient` 经 `__getattr__` 懒加载；登录面板、勾选器、主题只在打开时导入；`load/save_last_folder` 移入轻量 `infra/config.py`；网盘注册延迟到托盘分支。`import dlhelper.cli` 105 → **24.9 ms**（约 4.2×）；打包 `dl-helper --help` 181 → **82.8 ms**（约 2.2×）；打包 `DownloadHelper --cli --help` 186 → **149.9 ms**；源码 `main.py --help` 141 → **76.0 ms**。托盘 GUI 约 212 → **211 ms**（基本持平；`PySide6/shiboken6` 导入约 110 ms、纯 Python 空进程约 33 ms，80 倍不可达）。
+- **体积（重写 `win64/dlhelper.spec` 并重建 dist）**：CLI 包剔除 `PySide6/shiboken6/PIL/tesserocr/zxingcpp/tessdata/Qt 插件/qrcode`，`Crypto` 只留 AES 所需 7 个扩展，`dist/dl-helper` 93 → **26.1 MB（−72%）**。GUI 包剔除未用 Qt 插件（tls、networkinformation、generic、platforminputcontexts、qsvg/qgif/qtiff 等）与 `PIL` 的 `_avif/_imagingft/_imagingcms/_imagingtk`，`Crypto` 同样只留 AES 扩展，`optimize=2`；`dist/DownloadHelper` 158 → **141.4 MB（−10.5%）**（`tesserocr.libs` 约 56 MB 为 OCR 必需，Qt 主 DLL 约 48 MB 保留）。
+- **验证**：`pytest win64/tests -q` → **590 passed**（最终源码与构建后）；`DownloadHelper.exe --cli doctor` 全部 `[OK]`（二维码实测解出、OCR、下载器、6 个网盘）；`dl-helper --help` 正常、`ls` 百度分支返回 `mis_105`。新增基准脚本 `win64/tools/bench/bench_startup.py`，README 过时包体数字已更新。
+- **未验证**：GUI 仅 offscreen/单元/打包 smoke，未做真实桌面人工视觉验收；安卓端本次未改（下一步）。
+
 ## 0.8.2（2026-12-19）
 
 **Windows 托盘主窗口支持选定输出目录；文件勾选窗口共用非模态选择器。**

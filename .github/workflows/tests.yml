@@ -35,7 +35,7 @@ jobs:
           # Qt 在 offscreen 模式下进程退出码可能是非零（Windows 上表现为
           # 0xC0000409 之类的状态码），但 pytest 本身已经正常跑完并报告结果。
           # 因此改为「解析 pytest 输出」判定成败，而不是依赖进程退出码。
-          $output = uv run --no-sync pytest tests -q 2>&1 | Out-String
+          $output = uv run --no-sync pytest win64/tests -q 2>&1 | Out-String
           Write-Output $output
 
           if ($output -match '\d+ passed') {
@@ -66,7 +66,7 @@ jobs:
         shell: pwsh
         run: |
           # 与 tests.yml 其余部分同一判据：解析 pytest 输出，不依赖退出码。
-          $output = uv run --no-sync pytest tests/test_android_bridge_protocol.py tests/test_android_kotlin_parity.py tests/test_android_project_rules.py tests/test_android_mobile_bridge.py -q 2>&1 | Out-String
+          $output = uv run --no-sync pytest win64/tests/test_android_bridge_protocol.py win64/tests/test_android_kotlin_parity.py win64/tests/test_android_project_rules.py win64/tests/test_android_mobile_bridge.py -q 2>&1 | Out-String
           Write-Output $output
           if ($output -match '\d+ passed') {
             Write-Output "::notice::安卓检查通过"

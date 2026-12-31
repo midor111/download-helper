@@ -1,0 +1,319 @@
+from __future__ import annotations
+import argparse
+import json
+import sys
+from collections import Counter
+from dlhelper.errors import QuarkError
+from dlhelper.client_factory import make_client  # noqa: E402
+def __getattr__(name: str):
+    if name == "QuarkClient":
+        from dlhelper.quark import QuarkClient
+        return QuarkClient
+    raise AttributeError(name)
+def _print_tree(tree, *, show_path: bool = True) -> None:
+    from dlhelper.models import human_size
+    info = tree.info
+    print(f"分享标题 : {info.title or '(无标题)'}")
+    print(f"分享链接 : {info.share_url or '-'}")
+    print(f"文件数   : {len(tree.files)}   目录扫描: {tree.folders_scanned}")
+    print(f"总体积   : {human_size(tree.total_size)}")
+    print("-" * 78)
+    if not tree.files:
+        print("（没有文件）")
+        return
+    width = len(str(len(tree.files) - 1))
+    for index, item in enumerate(tree.files):
+        folder = f"{item.parent_path}/" if show_path and item.path else ""
+        print(f"[{index:>{width}}] {item.size_text:>10}  {folder}{item.name}")
+    print("-" * 78)
+    ext = Counter((f.name.rsplit(".", 1)[-1].lower() if "." in f.name else "?") for f in tree.files)
+    print("类型分布 : " + ", ".join(f"{k}×{v}" for k, v in ext.most_common(8)))
+def cmd_ls(args: argparse.Namespace) -> int:
+    with make_client(args.share, args.pwd) as client:
+        tree = client.list_files()
+        if args.json:
+            payload = {
+                "title": tree.info.title,
+                "share_url": tree.info.share_url,
+                "count": len(tree.files),
+                "total_size": tree.total_size,
+                "files": [
+                    {"index": i, "name": f.name, "size": f.size, "path": "/".join(f.path), "fid": f.fid}
+                    for i, f in enumerate(tree.files)
+                ],
+            }
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            _print_tree(tree)
+    return 0
+def cmd_link(args: argparse.Namespace) -> int:
+    with make_client(args.share, args.pwd) as client:
+        tree = client.list_files()
+        if not tree.files:
+            print("分享里没有文件", file=sys.stderr)
+            return 1
+        if args.index < 0 or args.index >= len(tree.files):
+            print(f"序号越界：0..{len(tree.files) - 1}", file=sys.stderr)
+            return 2
+        target = tree.files[args.index]
+        link = client.get_direct_link(target)
+        headers = client.download_headers(link)
+    print(f"文件      : {target.name}  ({target.size_text})")
+    print(f"取链方式  : {link.via}")
+    print(f"公开直链  : {'是（无需鉴权）' if link.is_public else '否（需 Cookie）'}")
+    if link.expires_in:
+        print(f"有效期    : {link.expires_in} 秒 ≈ {link.expires_in / 3600:.1f} 小时")
+    print(f"直链      : {link.url}")
+    if headers:
+        print(f"额外请求头: {json.dumps(headers, ensure_ascii=False)[:200]}")
+    else:
+        print("额外请求头: （无）")
+    return 0
+def _parse_indexes(spec: str, count: int) -> list[int]:
+    picked: list[int] = []
+    for chunk in spec.split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if "-" in chunk:
+            left, right = chunk.split("-", 1)
+            picked.extend(range(int(left), int(right) + 1))
+        else:
+            picked.append(int(chunk))
+    return [i for i in picked if 0 <= i < count]
+def cmd_get(args: argparse.Namespace) -> int:
+    from dlhelper.models import human_size
+    with make_client(args.share, args.pwd) as client:
+        tree = client.list_files()
+        if not tree.files:
+            print("分享里没有文件", file=sys.stderr)
+            return 1
+        if args.all:
+            chosen = list(range(len(tree.files)))
+        elif args.index:
+            chosen = _parse_indexes(args.index, len(tree.files))
+        else:
+            chosen = [0]
+        if not chosen:
+            print("没有选中任何文件", file=sys.stderr)
+            return 2
+        picked = [tree.files[i] for i in chosen]
+        print(f"分享     : {tree.info.title or '-'}")
+        print(f"选中     : {len(picked)} 个文件，共 {human_size(sum(f.size for f in picked))}")
+        print(f"输出目录 : {args.folder or '（下载器默认）'}")
+        if args.dry_run:
+            for i in chosen:
+                print(f"  [{i}] {tree.files[i].size_text:>10}  {tree.files[i].name}")
+            print("\n--dry-run：只列出，不提交")
+            return 0
+        print("-" * 70)
+        from dlhelper.adapters.download.downloader import Downloader
+        def on_event(event: str, job) -> None:
+            icon = {"submitted": "→", "done": "✓", "failed": "✗", "skipped": "=", "retry": "↻"}.get(event, "·")
+            extra = f"  ({job.error})" if job.error else ""
+            print(f"  {icon} {job.file.name}{extra}")
+        downloader = Downloader(
+            client, folder=args.folder, ledger_path=args.ledger, max_retries=args.retries,
+            poll_interval=args.interval, wait_forever=not args.no_wait, on_event=on_event,
+        )
+        jobs = downloader.run(picked)
+    summary = downloader.summary()
+    print("-" * 70)
+    print(f"结果     : {summary}")
+    failed = [j for j in jobs if j.status == "failed"]
+    if failed:
+        for job in failed:
+            print(f"  失败: {job.file.name} -> {job.error}")
+        return 1
+    return 0
+def cmd_pick(args: argparse.Namespace) -> int:
+    from dlhelper.models import human_size
+    from dlhelper.adapters.download.downloader import Downloader
+    from dlhelper.adapters.download.ghd import download_folder as ghd_download_folder
+    print(f"正在解析：{args.share}")
+    try:
+        with make_client(args.share, args.pwd) as client:
+            tree = client.list_files()
+    except QuarkError as exc:
+        print(f"解析失败：{exc}", file=sys.stderr)
+        return 1
+    if not tree.files:
+        print("分享里没有文件", file=sys.stderr)
+        return 1
+    print(f"解析完成：{len(tree.files)} 个文件，共 {human_size(tree.total_size)}")
+    chosen, folder = _choose_files(tree, args.folder or ghd_download_folder(), args)
+    if chosen is None:
+        print("已取消")
+        return 0
+    print(f"选中 {len(chosen)} 个文件，输出到 {folder or '（下载器默认）'}")
+    print("-" * 70)
+    def on_event(event: str, job: object) -> None:
+        icon = {"submitted": "→", "done": "✓", "failed": "✗", "skipped": "=", "retry": "↻", "stale": "!"}.get(event, "·")
+        name = getattr(getattr(job, "file", None), "name", "")
+        error = getattr(job, "error", "")
+        print(f"  {icon} {name}{f'  ({error})' if error else ''}")
+    with make_client(args.share, args.pwd) as client:
+        downloader = Downloader(
+            client, folder=folder, ledger_path=args.ledger, max_retries=args.retries,
+            poll_interval=args.interval, wait_forever=not args.no_wait, on_event=on_event,
+        )
+        downloader.run(chosen)
+        summary = downloader.summary()
+    print("-" * 70)
+    print(f"结果: {summary}")
+    return 0 if summary.get("failed", 0) == 0 else 1
+def _choose_files(tree, default_folder: str, args) -> tuple[list | None, str]:
+    want_gui = not getattr(args, "cli", False)
+    force_gui = getattr(args, "gui", False)
+    if want_gui:
+        try:
+            from PySide6.QtWidgets import QApplication, QDialog  # noqa: F401
+            from dlhelper.ui.picker import FilePickerDialog
+            app = QApplication.instance() or QApplication(sys.argv)
+            dialog = FilePickerDialog(tree, default_folder=default_folder)
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                return dialog.selected, dialog.output_folder
+            return None, default_folder
+        except ImportError:
+            if force_gui:
+                print("缺少 PySide6，无法使用图形界面。请运行：uv add pyside6", file=sys.stderr)
+                return None, default_folder
+            print("（未安装 PySide6，改用终端勾选；安装图形界面：uv add pyside6）")
+    from dlhelper.cli.cli_picker import pick_files_cli
+    selected = pick_files_cli(tree)
+    if not selected:
+        return None, default_folder
+    return selected, default_folder
+def cmd_tray(args: argparse.Namespace) -> int:
+    try:
+        from dlhelper.ui.tray import TrayApp
+    except ImportError as exc:
+        print(f"无法启动托盘：{exc}", file=sys.stderr)
+        print("提示：uv add pyside6-essentials", file=sys.stderr)
+        return 3
+    from dlhelper.adapters.download.ghd import download_folder
+    from dlhelper.infra.task_runner import TaskRunner
+    app = TrayApp(auto_clipboard=not args.no_clipboard, folder=args.folder or download_folder())
+    runner = TaskRunner(max_workers=2, parent=app)
+    runner.failed.connect(lambda name, err: print(f"[失败] {name}: {err}", file=sys.stderr))
+    app.runner = runner
+    def on_share(ref: object) -> None:
+        print(f"[链接] {ref}")
+        import copy
+        call_args = copy.copy(args)
+        call_args.folder = app.folder or args.folder
+        def work() -> None:
+            _handle_share_interactive(
+                ref,
+                call_args,
+                choose=lambda tree, folder: _choose_files(tree, folder, call_args),
+                on_folder_chosen=app.sync_folder,
+                on_status=lambda text: app.after(lambda: app.set_status(text)),
+            )
+        runner.submit(f"处理 {ref}", work)
+    app.share_detected.connect(on_share)
+    if getattr(args, "share", ""):
+        from dlhelper.extract import extract_from_text
+        parsed = extract_from_text(args.share)
+        if parsed.ok:
+            for ref in parsed.items:
+                app._dispatch(ref, manual=True)
+        else:
+            print(f"传入的链接无法识别：{parsed.reason}", file=sys.stderr)
+    if args.once:
+        result = __import__("dlhelper.extract", fromlist=["x"]).extract_from_clipboard()
+        if result.ok:
+            for ref in result.items:
+                print(f"[剪贴板] {ref}")
+                _handle_share_interactive(
+                    ref, args, choose=lambda tree, folder: _choose_files(tree, folder, args)
+                )
+            return 0
+        print(f"[剪贴板] 无可用链接：{result.reason}")
+        return 1
+    return app.run()
+from dlhelper.app.flow import (  # noqa: E402
+    _failure_hint,
+    _handle_share_interactive,
+    download_tree,
+    parse_share_only,
+)
+from dlhelper.cli.commands_ops import cmd_doctor, cmd_login  # noqa: E402
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="dl-helper",
+        description="夸克 / 百度 / UC / 蓝奏云 / 优享 / 小飞机盘 分享解析 Quark / Baidu / UC / Lanzou（列文件树 / 取直链）",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name, func, help_text in (
+        ("ls", cmd_ls, "列出分享内的完整文件树"),
+        ("link", cmd_link, "按序号取某个文件的直链"),
+        ("get", cmd_get, "解析并推送到 Ghost Downloader 下载"),
+        ("pick", cmd_pick, "图形界面勾选文件后下载"),
+        ("tray", cmd_tray, "常驻托盘，复制链接自动处理"),
+        ("login", cmd_login, "配置百度登录态（大文件需要）"),
+        ("doctor", cmd_doctor, "自检：OCR / 二维码 / 下载器是否可用"),
+    ):
+        p = sub.add_parser(name, help=help_text)
+        if name == "doctor":
+            p.set_defaults(func=func)
+            continue
+        if name == "login":
+            p.add_argument("--bduss", default="", help="BDUSS 值或整段 Cookie；不给则交互输入")
+            p.add_argument("--stoken", default="", help="STOKEN 值；不给则交互输入")
+            p.set_defaults(func=func)
+            continue
+        if name == "tray":
+            p.add_argument("share", nargs="?", default="", help="可选：启动时直接处理这个分享（不给则只监听剪贴板）")
+        else:
+            p.add_argument("share", help="分享链接或分享 ID")
+        p.add_argument("--pwd", default="", help="提取码（无则留空）")
+        if name == "link":
+            p.add_argument("--index", type=int, default=0, help="文件序号，默认 0")
+        if name == "ls":
+            p.add_argument("--json", action="store_true", help="以 JSON 输出")
+        if name == "get":
+            p.add_argument("--index", default="", help="序号表达式，如 0 / 1,3,5-8")
+            p.add_argument("--all", action="store_true", help="下载全部文件")
+            p.add_argument("--dry-run", action="store_true", help="只列出不提交")
+        if name in ("get", "pick", "tray"):
+            p.add_argument("--folder", default="", help="输出目录")
+            p.add_argument("--ledger", default=".dlhelper/ledger.json", help="账本路径")
+            p.add_argument("--retries", type=int, default=2, help="失败重试次数")
+            p.add_argument("--interval", type=float, default=3.0, help="轮询间隔秒")
+            p.add_argument("--no-wait", action="store_true", help="提交后立即返回")
+        if name == "pick":
+            p.add_argument("--cli", action="store_true", help="强制使用终端勾选")
+            p.add_argument("--gui", action="store_true", help="强制使用图形界面")
+        if name == "tray":
+            p.add_argument("--no-clipboard", action="store_true", help="不自动监听剪贴板")
+            p.add_argument("--once", action="store_true", help="只处理一次剪贴板就退出")
+            p.add_argument("--cli", action="store_true", help="勾选时用终端")
+            p.add_argument("--gui", action="store_true", help="勾选时用图形界面")
+        p.set_defaults(func=func)
+    return parser
+def _bootstrap() -> None:
+    from dlhelper.adapters.netdisk import register_builtin_providers
+    from dlhelper.ports.provider import set_bootstrap
+    set_bootstrap(register_builtin_providers)
+    register_builtin_providers()
+def main(argv: list[str] | None = None) -> int:
+    _bootstrap()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        except Exception:
+            pass
+    args = build_parser().parse_args(argv)
+    try:
+        return int(args.func(args))
+    except QuarkError as exc:
+        print(f"解析失败：{exc}", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(f"参数错误：{exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+if __name__ == "__main__":
+    raise SystemExit(main())

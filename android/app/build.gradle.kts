@@ -97,15 +97,16 @@ chaquopy {
         }
     }
     sourceSets {
-        // 直接把仓库里的 src 挂进来：解析层只有一份，安卓与桌面共用（任务卡 C1）。
-        // 注意 srcDir 的值是「Python 包根」：下面的 dlhelper/ 才是包本身。
-        // 写成 ../src/dlhelper 会把包拆平，import dlhelper.mobile 就会失败。
+        // 解析层只有一份：移动后的 shared/dlhelper 同时服务 Android 与 Windows。
+        // android/python/dlhelper/mobile.py 是 Kotlin↔Python JSON 桥入口。
+        // Chaquopy 的 srcDirs 是「Python 包根」：目录下必须直接有 dlhelper/ 包。
         getByName("main") {
             // 相对路径会被解析成「相对 app 模块目录」（android/app），不是仓库根：
-            // 指向仓库根的 ../src 实际会落到 android/src（不存在），结果是 app.imy
-            // 变成空 zip —— 构建照样成功，装到手机上却 import 不到 dlhelper。
-            // 所以按仓库根拼绝对路径，避免对路径的任何假设。
-            setSrcDirs(listOf(rootProject.projectDir.parentFile.resolve("src").absolutePath))
+            // 不能写 ../src；按仓库根拼绝对路径，避免对路径的任何假设。
+            setSrcDirs(listOf(
+                rootProject.projectDir.parentFile.resolve("shared").absolutePath,
+                rootProject.projectDir.parentFile.resolve("android/python").absolutePath,
+            ))
         }
     }
 }

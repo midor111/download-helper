@@ -165,7 +165,7 @@ jobs:
           QT_LOGGING_RULES: "qt.qpa.fonts.warning=false"
         shell: pwsh
         run: |
-          $output = uv run --no-sync pytest tests -q 2>&1 | Out-String
+          $output = uv run --no-sync pytest win64/tests -q 2>&1 | Out-String
           Write-Output $output
 
           if ($output -notmatch "\d+ passed") {
@@ -182,7 +182,7 @@ jobs:
           exit 0
 
       - name: 构建（PyInstaller，两个目标）
-        run: uv run pyinstaller dlhelper.spec --noconfirm --clean
+        run: uv run pyinstaller win64/dlhelper.spec --noconfirm --clean
 
       # 产物完整性：两个 exe 都在、图标资源进包、命令行能跑出帮助。
       # 打包失败但 exit code 为 0 的情况见过，所以直接验产物。

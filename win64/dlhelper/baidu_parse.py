@@ -1,0 +1,3 @@
+import sys as _sys
+import dlhelper.baidu_parse as _real
+_sys.modules[__name__] = _real

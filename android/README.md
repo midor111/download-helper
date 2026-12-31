@@ -12,7 +12,7 @@
 | Ghost Downloader 已有官方安卓 APK（arm64、Android 9+） | 下载引擎不用自己写，也不必移植 |
 
 于是这个 APK 只做一件事：**解析 → 取直链 → 推给 GD**。
-解析代码直接挂载仓库里的 `src/`，不复制第二份（复制的那份一定会漂移）。
+解析代码直接挂载仓库里的 `shared/dlhelper/`（另有 `android/python/dlhelper/mobile.py` 作为 Python 桥入口），不复制第二份（复制的那份一定会漂移）。
 
 ## 装到手机上
 
@@ -127,10 +127,10 @@ pwsh -NoProfile -File android/jvm_test.ps1   # 27 tests
 - APK 正常产出、能安装、能打开
 - 只有点「解析」时才报 import 不到 `dlhelper`
 
-`tests/test_android_packaging.py` 就是为这个坑写的：它不解包看构建日志，
+`win64/tests/test_android_packaging.py` 就是为这个坑写的：它不解包看构建日志，
 而是直接检查 APK 里 `assets/chaquopy/app.imy` 是否真的含那些 `.pyc`。
 
 ## 还没验证的
 
-见 `docs/android-status.md` 的「未验证」一节——那里列的是真机才能确认的事，
-不要把它当成已经通过。自查与改进记录见 `docs/android-selfcheck.md`。
+见 `win64/docs/android-status.md` 的「未验证」一节——那里列的是真机才能确认的事，
+不要把它当成已经通过。自查与改进记录见 `win64/docs/android-selfcheck.md`。
